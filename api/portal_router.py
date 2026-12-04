@@ -22,6 +22,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pydantic import BaseModel
 
 import access_control
+import portal_consent
 import portal_db
 
 import logging
@@ -53,16 +54,38 @@ _KST = ZoneInfo("Asia/Seoul")  # Azure App Service(Linux)는 컨테이너 OS가 
 # DM 발송 기능 전체를 서버 단에서 차단한다. 별도 공지 후 이 값을 False로 되돌리면
 # 즉시 재개된다. (화면 버튼 비활성화는 UX일 뿐이며, 여기서 서버 단에서도 함께
 # 차단해야 직접 API 호출로 우회 발송되는 것을 막을 수 있다.)
-DM_SEND_DISABLED = True
+# 2026-12-03: 발송 재개. 단, 마케팅·광고 수신동의가 모두 확인된 고객에게만 발송 가능
+#            (portal_consent / _dm_block_reason 에서 서버 단 강제, 동의 데이터 미확인 시 차단).
+DM_SEND_DISABLED = False
 DM_SEND_DISABLED_MESSAGE = "법적 요소 검토로 인해 DM 발송 기능이 일시 중단되었습니다. 별도 공지 시까지 발송이 제한됩니다."
 
 # ── 팀 리더: 자신의 팀 전체 데이터 조회 가능 ──────────────────────────
-_TEAM_LEADERS: dict[str, str] = {
+_TEAM_LEADERS_BASE: dict[str, str] = {
     "20115003": "외식1팀",   # 손상웅
     "20065782": "외식3팀",   # 권봉주
     "20145012": "외식2팀",   # 현승철
     "20135653": "영남지점",  # 김동영
 }
+# 실제 적용 중인 팀장 목록 = 기본 팀장 + 관리자가 '팀 전체 조회'로 지정한 사용자 − '본인/본사'로 바꾼 사용자.
+# (다른 코드가 이 dict 를 직접 참조하므로 객체는 유지한 채 _sync_team_leaders() 가 내용만 갱신)
+_TEAM_LEADERS: dict[str, str] = dict(_TEAM_LEADERS_BASE)
+
+
+def _sync_team_leaders() -> None:
+    eff = dict(_TEAM_LEADERS_BASE)
+    try:
+        for code, ov in access_control.load_scope_overrides().items():
+            scope = ov.get("scope")
+            if scope == "team" and ov.get("team"):
+                eff[code] = ov["team"]
+            elif scope in ("all", "self"):
+                eff.pop(code, None)
+    except Exception:
+        logger.exception("[scope] 팀장 목록 동기화 실패")
+        return
+    if eff != _TEAM_LEADERS:
+        _TEAM_LEADERS.clear()
+        _TEAM_LEADERS.update(eff)
 
 def _is_team_leader(emp_code: str) -> bool:
     return emp_code in _TEAM_LEADERS
@@ -73,6 +96,10 @@ def _leader_team(emp_code: str) -> str:
 def _is_readonly_all(emp_code: str) -> bool:
     """FULL_SCOPE_TEAMS 소속 여부 확인 — override > beta > whitelist 순서로 확인."""
     code = str(emp_code or "").strip()
+    # 0순위: 관리자가 개별 지정한 조회범위 (all=본사 전체, team/self=전체 조회 아님)
+    _ov = access_control.get_scope_override(code)
+    if _ov:
+        return _ov.get("scope") == "all"
     # 1순위: 관리자 override (가장 신뢰할 수 있는 출처)
     try:
         import main as _m
@@ -380,6 +407,30 @@ def _team_scope_where(team_kw: str) -> str:
 
 
 def _portal_user(emp_code: str) -> dict | None:
+    code = str(emp_code or "").strip()
+    if not code:
+        return None
+    # 권한 회수(퇴사 등) 대상은 베타·팀장 빠른 경로를 포함해 어떤 경로로도 로그인/세션 유지를 허용하지 않는다.
+    if not access_control.is_admin_emp(code) and _is_access_revoked(code):
+        return None
+    _sync_team_leaders()
+    user = _portal_user_base(code)
+    if user is not None and not user.get("is_admin"):
+        _ov = access_control.get_scope_override(code)
+        if _ov:
+            user["role"] = "readonly_all" if _ov.get("scope") == "all" else "user"
+    return user
+
+
+def _is_access_revoked(emp_code: str) -> bool:
+    try:
+        import main as _m
+        return str(emp_code).strip() in {str(x).strip() for x in _m._load_blacklist()}
+    except Exception:
+        return False
+
+
+def _portal_user_base(emp_code: str) -> dict | None:
     code = str(emp_code or "").strip()
     if not code:
         return None
@@ -1144,6 +1195,14 @@ def _dm_block_reason(customer_code: str, phone: str, scheduled_at: str) -> str:
             return "수신거부 등록 고객입니다. DM을 발송할 수 없습니다."
     except Exception:
         logger.exception("[DM] 수신거부 확인 실패: customer_code=%s", customer_code)
+    # 마케팅·광고 수신동의 둘 다 Y 인 고객만 발송 가능 (fail closed: 확인 불가 시 차단)
+    try:
+        _ok, _why = portal_consent.check_send(customer_code, phone)
+    except Exception:
+        logger.exception("[DM] 수신동의 확인 실패: customer_code=%s", customer_code)
+        _ok, _why = False, "고객 수신동의 현황을 확인할 수 없어 DM을 발송할 수 없습니다."
+    if not _ok:
+        return _why
     import datetime as _dt_win
     try:
         if scheduled_at:
@@ -2195,6 +2254,27 @@ async def admin_users_page(request: Request):
             u["emp_name"] = _wl_entry.get("name") or _bt_entry.get("name") or stored_name or code
     pw_status = portal_db.list_password_status([u["emp_code"] for u in users])
     login_logs = portal_db.list_login_logs(limit=100)
+    # ── 조회범위(권한) 설정 현황 ────────────────────────────────────────
+    _names: dict[str, str] = {}
+    for _c, _v in _bt.items():
+        _names[_c] = _v.get("name") or ""
+    for _c, _v in _wl.items():
+        _names[_c] = _v.get("name") or _names.get(_c, "")
+    for u in users:
+        _names[u.get("emp_code", "")] = u.get("emp_name") or _names.get(u.get("emp_code", ""), "")
+        u["scope_label"] = _scope_label(u.get("emp_code", ""))
+    scope_rows = [
+        {"emp_code": c, "name": _names.get(c, ""), "scope": ov.get("scope"), "team": ov.get("team") or "",
+         "note": ov.get("note") or "", "updated_by": ov.get("updated_by") or "", "updated_at": ov.get("updated_at") or ""}
+        for c, ov in access_control.load_scope_overrides().items() if ov.get("scope") != "default"
+    ]
+    try:
+        import main as _main_bl
+        _blocked = [str(x).strip() for x in _main_bl._load_blacklist()]
+        _team_options = list(_main_bl.TEAM_OPTIONS)
+    except Exception:
+        _blocked, _team_options = [], []
+    blocked_rows = [{"emp_code": c, "name": _names.get(c, "")} for c in _blocked]
     _sms_meta = portal_db.get_setting_meta("sms_cookie")
     sms_cookie_info = {
         "has_cookie": bool(_get_sms_cookie()),
@@ -2207,7 +2287,8 @@ async def admin_users_page(request: Request):
     }
     return _render(request, "portal_admin_users.html",
                    users=users, pw_status=pw_status, login_logs=login_logs,
-                   sms_cookie_info=sms_cookie_info)
+                   sms_cookie_info=sms_cookie_info,
+                   scope_rows=scope_rows, blocked_rows=blocked_rows, team_options=_team_options)
 
 @router.post("/admin/reset-password")
 async def admin_reset_password(request: Request):
@@ -2228,6 +2309,106 @@ async def admin_unlock_account(request: Request):
         raise HTTPException(status_code=400, detail="emp_code 필요")
     portal_db.unlock_account(emp_code)
     return JSONResponse({"ok": True, "emp_code": emp_code})
+
+
+_SCOPE_LABELS = {"all": "본사 전체(조회 전용)", "team": "팀 전체", "self": "본인 담당만"}
+
+
+def _scope_label(emp_code: str) -> str:
+    """사용자의 현재 유효 조회범위를 사람이 읽을 수 있는 문구로 반환."""
+    code = str(emp_code or "").strip()
+    if code == access_control.ADMIN_EMP_CODE:
+        return "관리자(전체)"
+    if _is_access_revoked(code):
+        return "접근 차단"
+    ov = access_control.get_scope_override(code)
+    if ov:
+        label = _SCOPE_LABELS.get(ov.get("scope"), "")
+        if ov.get("scope") == "team" and ov.get("team"):
+            label += f" · {ov['team']}"
+        return label + " (개별설정)"
+    if _is_readonly_all(code):
+        return "본사 전체(조회 전용)"
+    if _is_team_leader(code):
+        return f"팀 전체 · {_leader_team(code)}"
+    return "본인 담당만"
+
+
+def _revoke_all_access(emp: str) -> None:
+    """퇴사 등: 블랙리스트 등록 + 화이트리스트/등록사용자/베타/소속 오버라이드/조회범위 설정 제거."""
+    import main as _m
+    with _m._users_lock:
+        users_all = _m._load_users()
+        drop = [uid for uid, info in users_all.items() if str(info.get("emp_code", "")).strip() == emp]
+        if drop:
+            for uid in drop:
+                users_all.pop(uid, None)
+            _m._save_users(users_all)
+        wl = _m._load_whitelist()
+        if emp in wl:
+            wl.pop(emp, None)
+            _m._save_whitelist(wl)
+        bl = _m._load_blacklist()
+        if emp not in bl:
+            bl.append(emp)
+            _m._save_blacklist(bl)
+        bt = access_control.load_beta_testers()
+        if emp in bt:
+            bt.pop(emp)
+            access_control._write_json(access_control.BETA_TESTERS_FILE, bt)
+        raw_ov: dict = {}
+        try:
+            with open(_m._TEAM_OVERRIDE_FILE, "r", encoding="utf-8") as f:
+                raw_ov = json.load(f)
+        except Exception:
+            raw_ov = {}
+        if isinstance(raw_ov, dict) and emp in raw_ov:
+            raw_ov.pop(emp, None)
+            _m._save_team_overrides(raw_ov)
+    access_control.set_scope_override(emp, "default", updated_by="revoke")
+
+
+@router.post("/admin/scope")
+async def admin_set_scope(request: Request):
+    """조회범위 권한 설정 (관리자 전용).
+    scope: all(본사 전체·조회 전용) | team(팀 전체) | self(본인 담당만) | default(개별설정 해제)
+           | block(접근 권한 전부 회수) | unblock(차단 해제)"""
+    import re as _re
+    admin = _require_admin(request)
+    form = await _read_form(request)
+    emp = form.get("emp_code", "").strip()
+    scope = form.get("scope", "").strip()
+    team = form.get("team", "").strip()
+    note = form.get("note", "").strip()[:100]
+    if not _re.fullmatch(r"\d{6,10}", emp):
+        return JSONResponse({"ok": False, "error": "올바른 사번(6~10자리 숫자)을 입력하세요."}, status_code=400)
+    if emp == access_control.ADMIN_EMP_CODE:
+        return JSONResponse({"ok": False, "error": "관리자 계정은 변경할 수 없습니다."}, status_code=400)
+    import main as _m
+    if scope in ("all", "team", "self", "default"):
+        if scope == "team" and team not in _m.TEAM_OPTIONS:
+            return JSONResponse({"ok": False, "error": "팀을 선택하세요."}, status_code=400)
+        if not access_control.set_scope_override(emp, scope, team, admin["emp_code"], note):
+            return JSONResponse({"ok": False, "error": "저장 확인에 실패했습니다. 다시 시도하세요."}, status_code=500)
+    elif scope == "block":
+        _revoke_all_access(emp)
+    elif scope == "unblock":
+        with _m._users_lock:
+            bl = _m._load_blacklist()
+            if emp in bl:
+                bl.remove(emp)
+                _m._save_blacklist(bl)
+        if emp in set(_m._SEED_BLACKLIST):
+            logger.warning("[scope] 코드 고정 차단 대상(%s) 해제 — 재시작 시 다시 차단됩니다.", emp)
+    else:
+        return JSONResponse({"ok": False, "error": "알 수 없는 조회범위입니다."}, status_code=400)
+    _sync_team_leaders()
+    try:
+        _cache_clear_pattern("employee_whitelist")
+    except Exception:
+        pass
+    logger.info("[scope] %s → %s (team=%s) by %s", emp, scope, team, admin["emp_code"])
+    return JSONResponse({"ok": True, "emp_code": emp, "scope": scope, "label": _scope_label(emp)})
 
 
 def _mask_cookie(cookie: str) -> str:
@@ -2534,6 +2715,20 @@ def _enrich_action_targets(report: dict, brand_name: str, adoption_rate_min: flo
         report["opportunity_effect_m"] = 0
         report["opportunity_effect_target_m"] = 0
         return
+    # 수신동의 현황(마케팅·광고 둘 다 Y) — DM 버튼 활성화 기준. 조회 실패/미적재 시 모두 비동의 처리(fail closed).
+    try:
+        _consent_map, _consent_meta = portal_consent.get_consent()
+    except Exception:
+        _consent_map, _consent_meta = {}, {"available": False}
+    report["consent_available"] = bool(_consent_meta.get("available"))
+
+    def _apply_consent(c: dict) -> None:
+        ent = _consent_map.get(portal_consent.norm_code(c.get("customer_code")))
+        c["dm_consent"] = bool(ent and ent.get("consented"))
+        # 동의를 받은 수신번호가 있으면 DM 기본 수신번호로 우선 사용
+        if c["dm_consent"] and ent.get("phone"):
+            c["phone"] = ent["phone"]
+
     selected_ym = report.get("selected_ym") or ""
     months = report.get("period_months") or []
     if not selected_ym or not months:
@@ -2543,6 +2738,7 @@ def _enrich_action_targets(report: dict, brand_name: str, adoption_rate_min: flo
             c["opportunity_sales_m"] = 0.0
             c["phone"] = ""
             c["is_optout"] = False
+            _apply_consent(c)
         report["opportunity_effect_m"] = 0
         report["opportunity_effect_target_m"] = 0
         return
@@ -2704,6 +2900,7 @@ def _enrich_action_targets(report: dict, brand_name: str, adoption_rate_min: flo
         total_expected_raw = target_total_sales_raw * max(0.0, total_all_factor - owned_factor)
         c["opportunity_sales_m"] = _money_m2(total_expected_raw)
         c["phone"] = phone_map.get(code.lstrip("0"), "")
+        _apply_consent(c)
         try:
             c["is_optout"] = portal_db.is_customer_optout(code, c["phone"])
         except Exception:
@@ -2935,6 +3132,136 @@ async def brand_report_results_page(
     except Exception as e:
         logger.error(f"[results page] render error: {e}", exc_info=True)
         return HTMLResponse(f"<pre style='color:red'>렌더링 오류:\n{_tb.format_exc()}</pre>", status_code=500)
+
+
+# ── 고객 수신동의 여부 (마케팅·광고 동의 현황) ─────────────────────────────
+# 원천: h_hmfo_fsi.gd_rst_ing.fdg_mktg_ad_consent_status_d (매일 08:00 overwrite) — portal_consent.py 참고.
+# 고객 → 담당 영업사원/팀 매핑은 매출이 아니라 고객마스터(사원번호·영업사원명·부서명) 기준 — portal_consent.get_owners().
+_CONSENT_PER_PAGE = 50
+
+
+def _consent_owner_map() -> tuple[dict[str, dict], bool]:
+    """{정규화 고객코드: {customer_name, emp_code, emp_name, team}} 와 조회 성공 여부."""
+    try:
+        return portal_consent.get_owners()
+    except Exception:
+        logger.exception("[consent] 담당자 매핑 조회 오류")
+        return {}, False
+
+
+def _consent_scope(user: dict, dept: str, emp: str, owners: dict[str, dict]) -> dict:
+    """본사/팀/영업사원 필터 범위 계산 (권한 밖 값은 무시). 고객의 팀·담당자는 고객마스터 기준.
+    - all  : 관리자·조회전용(전체) → 본사 전체 / 팀 / 영업사원 선택 가능
+    - team : 팀장 → 자기 팀 고정, 영업사원 선택 가능
+    - self : 일반 영업사원 → 본인 담당 고객만
+    pred(owner) 는 해당 고객을 볼 수 있는지 판정한다(담당자 미매핑 고객은 필터 없는 전체 조회에서만 노출)."""
+    code = user["emp_code"]
+    emp_teams: dict[str, set[str]] = {}
+    emp_names: dict[str, str] = {}
+    for o in owners.values():
+        ec = o.get("emp_code") or ""
+        if not ec:
+            continue
+        emp_teams.setdefault(ec, set()).add(o.get("team") or "")
+        emp_names.setdefault(ec, o.get("emp_name") or ec)
+    all_teams = sorted({t for ts in emp_teams.values() for t in ts if t})
+
+    kw = ""
+    if user.get("is_admin") or _is_readonly_all(code):
+        level = "all"
+        teams = all_teams
+        pool = dict(emp_teams)
+    elif code in _TEAM_LEADERS:
+        level = "team"
+        kw = _TEAM_LEADERS[code]
+        teams = [t for t in all_teams if kw in t] or [kw]
+        pool = {ec: ts for ec, ts in emp_teams.items() if any(kw in t for t in ts)}
+    else:
+        level = "self"
+        own = sorted(emp_teams.get(code, set()) - {""})
+        teams = own or ([user.get("team")] if user.get("team") else [])
+        pool = {code: emp_teams.get(code, set())}
+        emp_names.setdefault(code, user.get("name") or code)
+
+    if level == "all":
+        sel_team = dept if dept in teams else ""
+    else:
+        sel_team = teams[0] if len(teams) == 1 else ""
+    sel_emp = code if level == "self" else (emp if emp in pool else "")
+
+    def pred(o: dict) -> bool:
+        ec = o.get("emp_code") or ""
+        team = o.get("team") or ""
+        if level == "self":
+            return ec == code
+        if level == "team":
+            return bool(kw) and kw in team and (not sel_emp or ec == sel_emp)
+        return (not sel_team or team == sel_team) and (not sel_emp or ec == sel_emp)
+
+    return {
+        "level": level, "teams": teams, "sel_team": sel_team, "sel_emp": sel_emp, "pred": pred,
+        "emps": sorted(
+            ({"code": ec, "name": emp_names.get(ec) or ec, "teams": "|".join(sorted(t for t in ts if t))}
+             for ec, ts in pool.items()),
+            key=lambda x: (x["teams"], x["name"]),
+        ),
+    }
+
+
+@router.get("/consent", response_class=HTMLResponse)
+def consent_page(request: Request, dept: str = "", emp: str = "", status: str = "", q: str = "", page: int = 1):
+    """고객 수신동의 여부 조회 화면 (모든 로그인 사용자, 권한별 조회범위 적용)."""
+    from urllib.parse import urlencode
+    user = _require_user(request)
+    cmap, meta = portal_consent.get_consent()
+    owners, owners_ok = _consent_owner_map()
+    scope = _consent_scope(user, dept.strip(), emp.strip(), owners)
+    pred = scope["pred"]
+
+    base_rows: list[dict] = []
+    for key, ent in cmap.items():
+        o = owners.get(key) or {}
+        if not pred(o):
+            continue
+        base_rows.append({
+            "customer_code": ent["customer_code"],
+            "customer_name": o.get("customer_name") or "",
+            "emp_code": o.get("emp_code") or "",
+            "emp_name": o.get("emp_name") or "",
+            "team": o.get("team") or "",
+            "marketing": ent["marketing"], "ad": ent["ad"], "consented": ent["consented"],
+            "phone_masked": portal_consent.mask_phone(ent["phone"]),
+            "reg_at": ent["reg_at"][:16], "updated_at": ent["updated_at"][:16],
+        })
+    summary = {
+        "total": len(base_rows),
+        "both": sum(1 for r in base_rows if r["consented"]),
+        "marketing_only": sum(1 for r in base_rows if r["marketing"] and not r["ad"]),
+        "ad_only": sum(1 for r in base_rows if r["ad"] and not r["marketing"]),
+        "none": sum(1 for r in base_rows if not r["marketing"] and not r["ad"]),
+    }
+    status = status if status in ("both", "partial", "none") else ""
+    rows = base_rows
+    if status == "both":
+        rows = [r for r in rows if r["consented"]]
+    elif status == "partial":
+        rows = [r for r in rows if (r["marketing"] != r["ad"])]
+    elif status == "none":
+        rows = [r for r in rows if not r["marketing"] and not r["ad"]]
+    q = q.strip()
+    if q:
+        ql = q.lower()
+        rows = [r for r in rows if ql in (r["customer_code"] + " " + r["customer_name"] + " " + r["emp_name"]).lower()]
+    rows.sort(key=lambda r: (r["team"] or "~", r["emp_name"] or "~", r["customer_name"] or "~", r["customer_code"]))
+    page_rows, pg = _page_items(rows, page, _CONSENT_PER_PAGE)
+    qs = urlencode({"dept": scope["sel_team"] if scope["level"] == "all" else "", "emp": scope["sel_emp"] if scope["level"] != "self" else "",
+                    "status": status, "q": q})
+    base_updated = max((e["updated_at"] for e in cmap.values()), default="")
+    return _render(
+        request, "portal_consent.html",
+        rows=page_rows, pg=pg, summary=summary, scope=scope, status=status, q=q, qs=qs,
+        meta=meta, owners_ok=owners_ok, base_updated=base_updated[:16],
+    )
 
 
 def _kpi_resolve_scope(user: dict, dept: str = "", emp: str = "") -> tuple[str | None, str | None]:
@@ -3814,10 +4141,12 @@ async def dm_prepare(request: Request, body: _DmPreparePayload):
     if not _strip_ad_compliance(body.dm_message):
         return JSONResponse({"ok": False, "error": "발송할 메시지 내용이 없습니다."})
     message = _apply_ad_compliance(body.dm_message, body.customer_code)
+    _ent = portal_consent.get_entry(body.customer_code) or {}
     return JSONResponse({
         "ok": True,
         "message": message,
         "optout_link": _optout_link(body.customer_code),
+        "receiver": _ent.get("phone") or "",   # 수신번호는 동의 테이블 번호만 사용(변경 불가)
         "msg_type": "2" if len(message) > 80 else "1",
     })
 
@@ -4073,6 +4402,12 @@ async def dm_send_with_price(request: Request, body: _DmSendPayload):
     if dm_attempted:
         # (1) 수신거부 고객 여부 / (2) 발송가능시간(08:00~20:00, KST) 검증
         _block_reason = _dm_block_reason(body.customer_code, body.dm_phone, body.dm_scheduled_at)
+        # (2-1) 수신번호는 동의 테이블 번호로 서버가 고정 (화면에서 변경 불가; 불일치는 위 검증에서 차단)
+        if not _block_reason:
+            _ent = portal_consent.get_entry(body.customer_code) or {}
+            if _ent.get("phone"):
+                body.dm_phone = _ent["phone"]
+                sap_result["dm_phone"] = body.dm_phone
         # (3) [광고]/수신거부 안내를 서버가 항상 정규 형식으로 재조립 (클라이언트 수정·삭제 무력화)
         if not _block_reason and body.dm_message:
             _canonical = _apply_ad_compliance(body.dm_message, body.customer_code)

@@ -44,7 +44,7 @@
     <table>
       <thead>
         <tr>
-          <th>사번</th><th>이름</th><th>팀</th><th>마지막 로그인</th><th>로그인 횟수</th>
+          <th>사번</th><th>이름</th><th>팀</th><th>조회범위</th><th>마지막 로그인</th><th>로그인 횟수</th>
           <th>비밀번호</th><th>잠금</th><th>변경필요</th><th>관리</th>
         </tr>
       </thead>
@@ -55,6 +55,7 @@
           <td><code>{{ u.emp_code }}</code></td>
           <td><b>{{ u.emp_name or '-' }}</b></td>
           <td style="color:#6b7280;">{{ u.team or '-' }}</td>
+          <td style="font-size:.75rem;white-space:nowrap;">{{ u.scope_label }}</td>
           <td style="font-size:.75rem;white-space:nowrap;">{{ u.last_login }}</td>
           <td style="text-align:center;">{{ u.login_count }}</td>
           <td>
@@ -85,6 +86,63 @@
             {% endif %}
           </td>
         </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="section">
+    <h2>🔐 조회범위 권한 설정</h2>
+    <p style="font-size:.78rem;color:#6b7280;margin:0 0 .8rem;">
+      사번별로 조회범위를 지정합니다. <b>본사 전체</b>는 조회 전용(DM 발송 불가), <b>팀 전체</b>는 지정한 팀의 고객·매출, <b>본인 담당만</b>은 본인 고객만 보입니다.
+      <b>접근 차단</b>은 퇴사 등으로 로그인·조회 권한을 전부 회수합니다. 변경은 즉시 적용됩니다.
+    </p>
+    <div style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-bottom:1rem;">
+      <input id="scopeEmp" placeholder="사번 (예: 20210727)" maxlength="10" style="padding:.4rem .6rem;border:1px solid #d1d5db;border-radius:6px;font-size:.8rem;width:150px;">
+      <select id="scopeSel" onchange="document.getElementById('scopeTeam').style.display = this.value==='team' ? '' : 'none'" style="padding:.4rem .6rem;border:1px solid #d1d5db;border-radius:6px;font-size:.8rem;">
+        <option value="all">본사 전체 (조회 전용)</option>
+        <option value="team">팀 전체</option>
+        <option value="self">본인 담당만</option>
+        <option value="default">개별설정 해제 (기본 규칙)</option>
+        <option value="block">접근 차단 (권한 전부 회수)</option>
+        <option value="unblock">차단 해제</option>
+      </select>
+      <select id="scopeTeam" style="display:none;padding:.4rem .6rem;border:1px solid #d1d5db;border-radius:6px;font-size:.8rem;">
+        {% for t in team_options %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+      </select>
+      <input id="scopeNote" placeholder="메모(선택)" maxlength="100" style="padding:.4rem .6rem;border:1px solid #d1d5db;border-radius:6px;font-size:.8rem;width:200px;">
+      <button class="act-btn save" onclick="applyScope()">적용</button>
+    </div>
+    <table>
+      <thead><tr><th>사번</th><th>이름</th><th>조회범위</th><th>메모</th><th>설정자</th><th>설정일시</th><th>관리</th></tr></thead>
+      <tbody>
+        {% for r in scope_rows %}
+        <tr>
+          <td><code>{{ r.emp_code }}</code></td>
+          <td><b>{{ r.name or '-' }}</b></td>
+          <td>{% if r.scope == 'all' %}본사 전체(조회 전용){% elif r.scope == 'team' %}팀 전체 · {{ r.team }}{% else %}본인 담당만{% endif %}</td>
+          <td style="font-size:.75rem;color:#6b7280;">{{ r.note or '-' }}</td>
+          <td style="font-size:.75rem;">{{ r.updated_by or '-' }}</td>
+          <td style="font-size:.75rem;white-space:nowrap;">{{ r.updated_at or '-' }}</td>
+          <td><button class="act-btn test" onclick="postScope('{{ r.emp_code }}','default','')">설정 해제</button></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" style="color:#9ca3af;">개별 설정이 없습니다.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <h2 style="margin-top:1.2rem;">접근 차단 목록</h2>
+    <table>
+      <thead><tr><th>사번</th><th>이름</th><th>관리</th></tr></thead>
+      <tbody>
+        {% for b in blocked_rows %}
+        <tr>
+          <td><code>{{ b.emp_code }}</code></td>
+          <td>{{ b.name or '-' }}</td>
+          <td><button class="act-btn unlock" onclick="if(confirm('{{ b.emp_code }} 차단을 해제하시겠습니까?')) postScope('{{ b.emp_code }}','unblock','')">차단 해제</button></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" style="color:#9ca3af;">차단된 사번이 없습니다.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -195,6 +253,24 @@
     const d = await res.json();
     const t = d.test || {};
     showToast((t.valid ? '✅ 유효함: ' : '❌ 무효/실패: ') + (t.message || ''));
+  }
+  async function postScope(emp, scope, team, note) {
+    const fd = new URLSearchParams();
+    fd.append('emp_code', emp); fd.append('scope', scope); fd.append('team', team || ''); fd.append('note', note || '');
+    const res = await fetch('/portal/admin/scope', {method:'POST', body:fd, credentials:'same-origin'});
+    let d = {};
+    try { d = await res.json(); } catch (e) {}
+    if (d.ok) { showToast('✅ 적용 완료: ' + (d.label || '')); setTimeout(() => location.reload(), 800); }
+    else { showToast('❌ ' + (d.error || d.detail || '적용 실패')); }
+  }
+  function applyScope() {
+    const emp = document.getElementById('scopeEmp').value.trim();
+    const scope = document.getElementById('scopeSel').value;
+    const team = document.getElementById('scopeTeam').value;
+    const note = document.getElementById('scopeNote').value.trim();
+    if (!/^\d{6,10}$/.test(emp)) { showToast('❌ 사번(6~10자리 숫자)을 입력하세요.'); return; }
+    if (scope === 'block' && !confirm(emp + ' 의 모든 접근 권한을 회수(로그인 차단)합니다. 진행할까요?')) return;
+    postScope(emp, scope, team, note);
   }
   async function resetPw(empCode, name) {
     if (!confirm(`${name}(${empCode})의 비밀번호를 초기화하시겠습니까?\n임시 비밀번호: 사번 뒤 4자리`)) return;

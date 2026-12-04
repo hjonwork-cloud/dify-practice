@@ -4091,7 +4091,6 @@ TEAM_OPTIONS = ["외식1팀", "외식2팀", "외식3팀", "신규개발파트", 
 _SEED_WHITELIST: dict[str, dict] = {
     "20115003": {"name": "손상웅", "team": "외식1팀"},
     "20065782": {"name": "권봉주", "team": "외식3팀"},
-    "20191191": {"name": "박상천", "team": "외식식재사업부"},
     "20115029": {"name": "강동민", "team": "외식식재사업부"},
     "20190061": {"name": "박지웅", "team": "신규개발파트"},
     "20190801": {"name": "김남우", "team": "신규개발파트"},
@@ -4100,6 +4099,7 @@ _SEED_WHITELIST: dict[str, dict] = {
 }
 _SEED_BLACKLIST: list[str] = [
     "20065629",  # 엄철용
+    "20191191",  # 박상천(사업부장) 퇴사 — 2026-12-03 권한 전부 회수
 ]
 _SEED_MARKER_FILE = os.getenv("SEED_MARKER_FILE", os.path.join(_DATA_DIR, "_seed_done.json"))
 
@@ -4169,7 +4169,6 @@ def _save_blacklist(bl: list):
 # 사업부 관리직(사업부장 등)은 매출 DB의 `부서명`(예: 외식3팀)이 실제 직책과 달라
 # 조직 조회 결과가 우선 적용되면 잘못 표시된다. 이 사번들은 오버라이드 JSON 보다도 우선해 고정한다.
 _PINNED_TEAMS: dict[str, str] = {
-    "20191191": "외식식재사업부",  # 박상천 사업부장
     "20115029": "외식식재사업부",  # 강동민
 }
 
@@ -4212,6 +4211,28 @@ def _seed_admin_lists():
                 if emp not in bl:
                     bl.append(emp)
             _save_blacklist(bl)
+            # 블랙리스트(퇴사 등) 대상은 화이트리스트·등록사용자·베타테스터·소속 오버라이드에서도 제거
+            _revoked = set(_SEED_BLACKLIST)
+            wl2 = _load_whitelist()
+            if any(e in wl2 for e in _revoked):
+                for e in _revoked:
+                    wl2.pop(e, None)
+                _save_whitelist(wl2)
+            us = _load_users()
+            _drop = [uid for uid, info in us.items() if str(info.get("emp_code", "")).strip() in _revoked]
+            if _drop:
+                for uid in _drop:
+                    us.pop(uid, None)
+                _save_users(us)
+            to = _load_team_overrides()
+            if any(e in to for e in _revoked):
+                _raw = {k: v for k, v in to.items() if k not in _revoked and k not in _PINNED_TEAMS}
+                _save_team_overrides(_raw)
+            bt = access_control.load_beta_testers()
+            if any(e in bt for e in _revoked):
+                for e in _revoked:
+                    bt.pop(e, None)
+                access_control._write_json(access_control.BETA_TESTERS_FILE, bt)
         if added:
             logger.info(f"[seed] 화이트리스트 신규 추가: {added}")
         # 마커 파일 유지 (하위 호환)

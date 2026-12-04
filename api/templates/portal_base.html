@@ -128,6 +128,10 @@
         </a>
       </div>
 
+      <a class="{% if '/portal/consent' in request.url.path %}active{% endif %}" href="/portal/consent">
+        <span class="nav-icon">📨</span><span class="nav-label">고객 수신동의 여부</span>
+      </a>
+
       <a href="https://fsi-rst-stock-tf.web.app/" target="_blank" rel="noopener">
         <span class="nav-icon">🔄</span><span class="nav-label">무회전재고관리</span>
       </a>

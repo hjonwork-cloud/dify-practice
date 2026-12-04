@@ -34,6 +34,9 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
 .action-target-table td.mono{font-size:.75rem;color:#6b7280;}
 .target-badge{display:inline-block;margin-left:.4rem;background:#fed7aa;color:#9a3412;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
 .optout-badge{display:inline-block;margin-left:.4rem;background:#fee2e2;color:#b91c1c;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
+.consent-badge{display:inline-block;margin-left:.4rem;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
+.consent-badge.ok{background:#dcfce7;color:#166534;}
+.consent-badge.no{background:#e5e7eb;color:#6b7280;}
 .action-detail-row td{padding:0;border-top:none;}
 /* ── ACTION TARGET 토글 버튼 ── */
 .action-toggle-btn{border:0;border-radius:999px;background:#071015;color:#fff;font-weight:900;padding:8px 13px;cursor:pointer;white-space:nowrap;font-size:.82rem;}
@@ -288,10 +291,11 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
             data-gap="{{ c.gap }}"
             data-phone="{{ c.phone }}"
             data-optout="{{ 1 if c.is_optout else 0 }}"
+            data-consent="{{ 1 if c.dm_consent else 0 }}"
             data-detail-url="/portal/target-detail?brand={{ report.brand.brand_name|urlencode }}&customer_code={{ c.customer_code|urlencode }}&adoption_min={{ report.adoption_rate_min }}"
             data-open="0" data-loaded="0" onclick="toggleTarget(this)">
           <td class="mono">{{ c.customer_code }}</td>
-          <td><b>{{ c.customer_name }}</b>{% if c.is_target %}<span class="target-badge">타겟</span>{% endif %}{% if c.is_optout %}<span class="optout-badge" title="수신거부 고객 — DM 발송 불가">🚫 수신거부</span>{% endif %}</td>
+          <td><b>{{ c.customer_name }}</b>{% if c.is_target %}<span class="target-badge">타겟</span>{% endif %}{% if c.is_optout %}<span class="optout-badge" title="수신거부 고객 — DM 발송 불가">🚫 수신거부</span>{% endif %}{% if c.dm_consent %}<span class="consent-badge ok" title="마케팅·광고 수신동의 완료 — DM 발송 가능">✔ 수신동의</span>{% else %}<span class="consent-badge no" title="마케팅·광고 수신동의 미완료 — DM 발송 불가">수신동의 필요</span>{% endif %}</td>
           <td class="num">{{ '{:,}'.format(c.sales_m) }}</td>
           <td class="num">{{ '{:,}'.format(c.dedicated_sales_m) }}</td>
           <td class="num">{{ '{:,}'.format(c.generic_sales_m) }}</td>
@@ -406,6 +410,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     const custName = row.dataset.name;
     const custPhone = row.dataset.phone || '';
     const isOptout = row.dataset.optout === '1';
+    const hasConsent = row.dataset.consent === '1';
     const plantCode = data.plant_code || '';
     const products = data.products || [];
     const dmMsg    = data.dm_message || '';
@@ -581,15 +586,20 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
                     border-radius:.45rem;font-size:.8rem;color:#92400e;">
           ⏸ <b>DM 발송 기능 일시 중단</b> — ${PORTAL_DM_DISABLED_MESSAGE}
         </div>` : '';
-      const dmBtnDisabledAttr = PORTAL_DM_DISABLED ? 'disabled title="DM 발송 기능이 일시 중단되었습니다"' : '';
+      const dmBlocked = PORTAL_DM_DISABLED || isOptout || !hasConsent;
+      const dmBlockTitle = PORTAL_DM_DISABLED ? 'DM 발송 기능이 일시 중단되었습니다'
+        : (isOptout ? '수신거부 고객' : '마케팅·광고 수신동의가 완료되지 않은 고객입니다');
+      const dmBtnDisabledAttr = dmBlocked ? `disabled data-dm-blocked="1" title="${dmBlockTitle}"` : '';
+      const dmConsentNotice = (!PORTAL_DM_DISABLED && !isOptout && !hasConsent) ? `<div style="margin:.4rem 0;padding:.5rem .8rem;background:#f3f4f6;border:1px solid #e5e7eb;border-radius:.4rem;font-size:.8rem;color:#4b5563;">📨 마케팅·광고 수신동의가 모두 완료된 고객에게만 DM을 발송할 수 있습니다. (수신동의 현황은 [고객 수신동의 여부] 메뉴에서 확인)</div>` : '';
       actionFooter.innerHTML = `
       <div class="action-section-title" style="margin-top:.6rem;">DM 메시지</div>
       ${_dmLockedEditorHtml(`priceDmText_${uid}`, 'dm-preview-area', _dmStripCompliance(dmMsg), optoutLink, 10)}
       ${dmDisabledNotice}
+      ${dmConsentNotice}
       ${(!PORTAL_DM_DISABLED && isOptout) ? `<div style="margin:.4rem 0;padding:.5rem .8rem;background:#fee2e2;border:1px solid #fecaca;border-radius:.4rem;font-size:.8rem;color:#b91c1c;">🚫 수신거부 등록 고객입니다. DM 발송이 불가합니다.</div>` : ''}
       <div class="price-btn-row" style="justify-content:space-between;">
         <div class="price-btn-row" style="margin:0;">
-          <button class="action-send-btn dm-only-btn" type="button" ${PORTAL_DM_DISABLED ? dmBtnDisabledAttr : (isOptout ? 'disabled title="수신거부 고객"' : '')}
+          <button class="action-send-btn dm-only-btn" type="button" ${dmBtnDisabledAttr}
               onclick="window._doSendDmOnly_${uid}(this)">
             💬 DM만 발송
           </button>
@@ -599,7 +609,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
               onclick="window._doSendPriceOnly_${uid}(this)">
             📋 판가만 SAP 등록
           </button>
-          <button class="action-send-btn price-send" type="button" ${PORTAL_DM_DISABLED ? dmBtnDisabledAttr : (isOptout ? 'disabled title="수신거부 고객"' : '')}
+          <button class="action-send-btn price-send" type="button" ${dmBtnDisabledAttr}
               onclick="window._doSendPriceDm_${uid}(this)">
             💰 판가 등록 + DM 발송
           </button>
@@ -620,6 +630,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     window[`_doSendDmOnly_${uid}`] = function(btn) {
       if (PORTAL_DM_DISABLED) { alert(PORTAL_DM_DISABLED_MESSAGE); return; }
       if (isOptout) { alert('수신거부 등록 고객입니다. DM을 발송할 수 없습니다.'); return; }
+      if (!hasConsent) { alert('마케팅·광고 수신동의가 완료되지 않은 고객입니다. DM을 발송할 수 없습니다.'); return; }
       if (!guardConfirmed(uid)) return;
       window._openDmModal({
         uid, custCode, custName, custPhone, optoutLink,
@@ -631,6 +642,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     window[`_doSendPriceDm_${uid}`] = function(btn) {
       if (PORTAL_DM_DISABLED) { alert(PORTAL_DM_DISABLED_MESSAGE); return; }
       if (isOptout) { alert('수신거부 등록 고객입니다. DM을 발송할 수 없습니다.'); return; }
+      if (!hasConsent) { alert('마케팅·광고 수신동의가 완료되지 않은 고객입니다. DM을 발송할 수 없습니다.'); return; }
       if (!guardConfirmed(uid)) return;
       window._openDmModal({
         uid, custCode, custName, custPhone, optoutLink,
@@ -661,6 +673,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     ['price-only','dm-only-btn','price-send'].forEach(cls => {
       const btn = panel.querySelector(`.${cls}`);
       if (!btn) return;
+      if (btn.dataset.dmBlocked === '1') { btn.disabled = true; return; }  // 수신거부/미동의/중단 → 항상 비활성 유지
       btn.disabled = !hasMatnr;
       btn.title = hasMatnr ? '' : '상품코드가 없어 실행할 수 없습니다';
       btn.style.opacity = hasMatnr ? '1' : '0.4';
@@ -685,6 +698,12 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
   }
   function _dmComposeCompliant(body, link) {
     return `${DM_AD_PREFIX} ${_dmStripCompliance(body)}\n\n무료수신거부 : ${link || ''}`;
+  }
+  /** 전화번호 가운데 자리 마스킹: 010-1234-5678 → 010-****-5678 */
+  function _maskPhone(p) {
+    const d = String(p || '').replace(/\D/g, '');
+    if (d.length < 8) return d ? '*'.repeat(d.length) : '';
+    return `${d.slice(0, 3)}-****-${d.slice(-4)}`;
   }
   function _escHtml(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -775,7 +794,10 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     if (recvEl) {
       // 서버가 페이지 로드 시 이미 배치 조회해둔 값을 사용 (모달 오픈 시 매번 조회하지 않음 —
       // 과거 실시간 fetch 방식은 백엔드 응답 지연/실패 시 '조회 중...'에 머무르는 문제가 있었음)
-      recvEl.value = opts.custPhone || '';
+      // 수신번호는 동의 테이블 등록 번호로 고정(변경 불가) — 화면에는 가운데 번호를 마스킹해 표시하고, 실제 발송에는 원본 번호를 사용한다.
+      recvEl.value = _maskPhone(opts.custPhone || '');
+      recvEl.readOnly = true;
+      recvEl.title = '수신번호는 수신동의한 번호로 고정되어 변경할 수 없습니다';
     }
     const cbEl = document.getElementById('dmModalCallback');
     window._setDmSenderMode(window.PORTAL_USER_PHONE ? 'mine' : 'cs');
@@ -809,7 +831,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     if (!bodyText) { alert('문자 내용을 입력하세요.'); return; }
     // [광고] + 본문 + 무료수신거부 링크 (최종 문구는 발송 직전 서버가 한 번 더 확정)
     const message  = _dmComposeCompliant(bodyText, _dmModalCtx.optoutLink || '');
-    const receiver = (document.getElementById('dmModalReceiver')?.value || '').trim();
+    const receiver = String(_dmModalCtx.custPhone || '').trim();  // 수신번호 변경 불가: 입력란이 아닌 동의 테이블 번호 사용
     const callback = (document.getElementById('dmModalCallback')?.value || '').trim();
     const mode = document.querySelector('input[name="dmSendMode"]:checked')?.value || 'now';
     if (!receiver) { alert('수신번호를 입력하세요.'); return; }
@@ -1086,13 +1108,14 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
         return;
       }
       const message = prep.message;
+      const receiverFixed = prep.receiver || ctx?.receiver || '';
       const clientSmsResult = await _trySendSmsViaExtension({
-        phone: ctx?.receiver || '', message, callback: ctx?.callback || '', scheduledAt: ctx?.scheduledAt || '',
+        phone: receiverFixed, message, callback: ctx?.callback || '', scheduledAt: ctx?.scheduledAt || '',
       });
       const data = await _logToServer({ customer_code: custCode, customer_name: custName,
         brand_code: brandCode, brand_name: brandName, action_type: 'dm_only',
         dm_message: message, price_items: [], sap_result: {},
-        dm_phone: ctx?.receiver || '', dm_callback: ctx?.callback || '', dm_scheduled_at: ctx?.scheduledAt || '',
+        dm_phone: receiverFixed, dm_callback: ctx?.callback || '', dm_scheduled_at: ctx?.scheduledAt || '',
         client_sms_result: clientSmsResult });
       if (data.success) {
         resultEl.textContent = ctx?.scheduledAt ? `✅ 예약 발송 등록 완료 (${ctx.scheduledAt})` : '✅ DM 발송 완료';
@@ -1139,13 +1162,14 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     }
     btn.textContent = 'DM 발송 중...';
     try {
+      const receiverFixed = prep.receiver || ctx?.receiver || '';
       const clientSmsResult = await _trySendSmsViaExtension({
-        phone: ctx?.receiver || '', message, callback: ctx?.callback || '', scheduledAt: ctx?.scheduledAt || '',
+        phone: receiverFixed, message, callback: ctx?.callback || '', scheduledAt: ctx?.scheduledAt || '',
       });
       const data = await _logToServer({ customer_code: custCode, customer_name: custName,
         brand_code: brandCode, brand_name: brandName, action_type: 'price_and_dm',
         dm_message: message, price_items: priceItems, sap_result: sapResult,
-        dm_phone: ctx?.receiver || '', dm_callback: ctx?.callback || '', dm_scheduled_at: ctx?.scheduledAt || '',
+        dm_phone: receiverFixed, dm_callback: ctx?.callback || '', dm_scheduled_at: ctx?.scheduledAt || '',
         client_sms_result: clientSmsResult });
       if (data.success) {
         resultEl.textContent = ctx?.scheduledAt
@@ -1518,7 +1542,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     <div class="dm-modal-row-inline">
       <div class="dm-modal-row">
         <label>수신번호 (고객 연락처)</label>
-        <input type="text" id="dmModalReceiver" placeholder="010-0000-0000">
+        <input type="text" id="dmModalReceiver" placeholder="수신동의 번호" readonly style="background:#f9fafb;color:#6b7280;">
       </div>
       <div class="dm-modal-row">
         <label>발신(회신)번호</label>

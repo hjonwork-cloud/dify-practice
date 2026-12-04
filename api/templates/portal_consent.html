@@ -1,0 +1,149 @@
+{% extends 'portal_base.html' %}{% block title %}고객 수신동의 여부{% endblock %}{% block content %}
+<style>
+.cs-head{display:flex;align-items:flex-end;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-bottom:.9rem;}
+.cs-head h2{margin:0;font-size:1.15rem;}
+.cs-head small{color:#6b7280;font-size:.78rem;}
+.cs-filter{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;background:#f9fafb;border:1px solid #e5e7eb;
+  border-radius:.6rem;padding:.65rem 1rem;margin-bottom:1rem;font-size:.85rem;}
+.cs-filter label{display:flex;align-items:center;gap:.35rem;color:#374151;font-weight:600;}
+.cs-filter select,.cs-filter input{font-size:.82rem;padding:.32rem .5rem;border:1px solid #d1d5db;border-radius:.35rem;background:#fff;}
+.cs-filter select:disabled{background:#f3f4f6;color:#6b7280;}
+.cs-filter button{font-size:.82rem;padding:.34rem .85rem;border:none;border-radius:.35rem;background:#064f88;color:#fff;font-weight:700;cursor:pointer;}
+.cs-sum{display:flex;gap:.6rem;flex-wrap:wrap;margin-bottom:1rem;}
+.cs-card{background:#fff;border:1px solid #e5e7eb;border-radius:.6rem;padding:.5rem 1rem;min-width:110px;text-align:center;}
+.cs-card b{display:block;font-size:1.15rem;color:#111;}
+.cs-card span{font-size:.72rem;color:#6b7280;}
+.cs-card.ok b{color:#16a34a;}
+.cs-card.warn b{color:#d97706;}
+.cs-card.bad b{color:#dc2626;}
+.cs-alert{padding:.65rem .9rem;border-radius:.5rem;font-size:.82rem;margin-bottom:.9rem;}
+.cs-alert.warn{background:#fef3c7;border:1px solid #fde68a;color:#92400e;}
+.cs-alert.info{background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;}
+.cs-wrap{overflow-x:auto;}
+.cs-table{width:100%;border-collapse:collapse;font-size:.8rem;min-width:860px;}
+.cs-table th{background:#1e293b;color:#fff;padding:.45rem .6rem;text-align:left;white-space:nowrap;font-weight:600;}
+.cs-table td{padding:.4rem .6rem;border-bottom:1px solid #f3f4f6;vertical-align:middle;}
+.cs-table tr:hover td{background:#f9fafb;}
+.cs-table td.mono{font-family:ui-monospace,Consolas,monospace;}
+.chip{display:inline-block;padding:.1rem .5rem;border-radius:999px;font-size:.72rem;font-weight:700;}
+.chip.y{background:#dcfce7;color:#166534;}
+.chip.n{background:#fee2e2;color:#991b1b;}
+.chip.dm-ok{background:#064f88;color:#fff;}
+.chip.dm-no{background:#e5e7eb;color:#6b7280;}
+.cs-pager{display:flex;align-items:center;justify-content:center;gap:.8rem;margin-top:1rem;font-size:.82rem;}
+.cs-pager a{padding:.3rem .8rem;border:1px solid #d1d5db;border-radius:.35rem;color:#374151;text-decoration:none;background:#fff;}
+.cs-pager a.off{pointer-events:none;opacity:.4;}
+.cs-empty{padding:2.2rem;text-align:center;color:#94a3b8;font-size:.88rem;}
+</style>
+
+<div class="cs-head">
+  <div>
+    <h2>📨 고객 수신동의 여부</h2>
+    <small>마케팅·광고 수신동의가 <b>둘 다</b> 완료된 고객에게만 DM 발송이 가능합니다. 매일 08:00 기준으로 갱신됩니다.{% if base_updated %} (최근 갱신: {{ base_updated }}){% endif %}</small>
+  </div>
+</div>
+
+{% if not meta.available %}
+<div class="cs-alert warn">
+  ⚠️ 수신동의 현황 데이터를 아직 불러오지 못했습니다(미적재 또는 조회 오류). 확인되기 전까지 <b>모든 고객에 대해 DM 발송이 차단</b>됩니다. 잠시 후 새로고침해 주세요.
+</div>
+{% elif meta.stale %}
+<div class="cs-alert warn">⚠️ 최신 데이터 조회에 실패하여 직전에 불러온 수신동의 현황을 표시하고 있습니다.</div>
+{% endif %}
+{% if not owners_ok and meta.available %}
+<div class="cs-alert warn">⚠️ 고객별 담당 영업사원 정보를 불러오지 못했습니다. 팀/영업사원 단위 조회 결과가 비어 보일 수 있습니다.</div>
+{% endif %}
+
+<form method="get" action="/portal/consent" class="cs-filter" id="csFilter">
+  <label>본사/팀
+    <select name="dept" id="csDept" {% if scope.level != 'all' %}disabled{% endif %}>
+      {% if scope.level == 'all' %}<option value="">본사 전체</option>{% endif %}
+      {% for t in scope.teams %}<option value="{{ t }}" {% if t == scope.sel_team %}selected{% endif %}>{{ t }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>영업사원
+    <select name="emp" id="csEmp" {% if scope.level == 'self' %}disabled{% endif %}>
+      {% if scope.level != 'self' %}<option value="">{% if scope.level == 'team' %}팀 전체{% else %}전체{% endif %}</option>{% endif %}
+      {% for e in scope.emps %}<option value="{{ e.code }}" data-teams="{{ e.teams }}" {% if e.code == scope.sel_emp %}selected{% endif %}>{{ e.name }} ({{ e.code }})</option>{% endfor %}
+    </select>
+  </label>
+  <label>동의상태
+    <select name="status">
+      <option value="" {% if not status %}selected{% endif %}>전체</option>
+      <option value="both" {% if status == 'both' %}selected{% endif %}>둘 다 동의 (DM 가능)</option>
+      <option value="partial" {% if status == 'partial' %}selected{% endif %}>일부만 동의</option>
+      <option value="none" {% if status == 'none' %}selected{% endif %}>모두 미동의</option>
+    </select>
+  </label>
+  <input type="text" name="q" value="{{ q }}" placeholder="고객코드/고객명/영업사원 검색" style="min-width:200px;">
+  <button type="submit">조회</button>
+</form>
+
+<div class="cs-sum">
+  <div class="cs-card"><b>{{ '{:,}'.format(summary.total) }}</b><span>조회 대상 고객</span></div>
+  <div class="cs-card ok"><b>{{ '{:,}'.format(summary.both) }}</b><span>둘 다 동의 (DM 가능)</span></div>
+  <div class="cs-card warn"><b>{{ '{:,}'.format(summary.marketing_only + summary.ad_only) }}</b><span>일부만 동의</span></div>
+  <div class="cs-card bad"><b>{{ '{:,}'.format(summary.none) }}</b><span>모두 미동의</span></div>
+</div>
+
+<div class="cs-wrap">
+  <table class="cs-table">
+    <thead>
+      <tr>
+        <th>고객코드</th><th>고객명</th><th>팀</th><th>영업사원</th>
+        <th>마케팅동의</th><th>광고동의</th><th>DM 발송</th><th>수신번호</th><th>등록일시</th><th>갱신일</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td class="mono">{{ r.customer_code }}</td>
+        <td><b>{{ r.customer_name or '-' }}</b></td>
+        <td>{{ r.team or '-' }}</td>
+        <td>{{ r.emp_name or '-' }}</td>
+        <td><span class="chip {{ 'y' if r.marketing else 'n' }}">{{ 'Y' if r.marketing else 'N' }}</span></td>
+        <td><span class="chip {{ 'y' if r.ad else 'n' }}">{{ 'Y' if r.ad else 'N' }}</span></td>
+        <td><span class="chip {{ 'dm-ok' if r.consented else 'dm-no' }}">{{ '가능' if r.consented else '불가' }}</span></td>
+        <td class="mono">{{ r.phone_masked }}</td>
+        <td>{{ r.reg_at }}</td>
+        <td>{{ r.updated_at }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="10"><div class="cs-empty">
+        {% if not meta.available %}수신동의 현황 데이터가 아직 없습니다.{% else %}조건에 해당하는 고객이 없습니다.{% endif %}
+      </div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if pg.total_pages > 1 %}
+<nav class="cs-pager">
+  <a class="{{ '' if pg.has_prev else 'off' }}" href="/portal/consent?{{ qs }}&page={{ pg.prev_page }}">이전</a>
+  <b>{{ pg.page }} / {{ pg.total_pages }}</b> <span style="color:#6b7280;">({{ pg.start }}-{{ pg.end }} / {{ '{:,}'.format(pg.total) }}건)</span>
+  <a class="{{ '' if pg.has_next else 'off' }}" href="/portal/consent?{{ qs }}&page={{ pg.next_page }}">다음</a>
+</nav>
+{% endif %}
+
+<script>
+// 본사/팀 선택 시 영업사원 목록을 해당 팀 소속으로 좁힌다.
+(function(){
+  const dept = document.getElementById('csDept');
+  const emp = document.getElementById('csEmp');
+  if (!dept || !emp || dept.disabled) return;
+  function sync() {
+    const t = dept.value;
+    let selectedHidden = false;
+    Array.from(emp.options).forEach(o => {
+      if (!o.value) return;
+      const show = !t || (o.dataset.teams || '').split('|').indexOf(t) >= 0;
+      o.hidden = !show; o.disabled = !show;
+      if (!show && o.selected) selectedHidden = true;
+    });
+    if (selectedHidden) emp.value = '';
+  }
+  dept.addEventListener('change', sync);
+  sync();
+})();
+</script>
+{% endblock %}

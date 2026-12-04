@@ -91,6 +91,67 @@ def is_admin_emp(emp_code: str) -> bool:
     return str(emp_code or "").strip() == ADMIN_EMP_CODE
 
 
+# ── 조회범위(권한) 개별 설정 ───────────────────────────────────────────────
+# 사용자별로 소속(팀)과 무관하게 조회 범위를 지정한다.
+#   all  : 본사(사업부) 전체 조회 — 조회 전용(readonly_all)
+#   team : 지정한 팀 전체 조회(팀장 권한)
+#   self : 본인 담당 고객만
+#   default : 개별 설정 없음(소속 기준 기본 규칙)  ← 아래 기본값을 덮어쓸 때도 사용
+# 접근 차단(퇴사 등)은 기존 블랙리스트(main._load_blacklist)로 처리한다.
+SCOPE_OVERRIDES_FILE = DATA_DIR / "_scope_overrides.json"
+SCOPE_CHOICES = ("all", "team", "self", "default")
+
+# 코드에 고정된 기본 설정 (파일 설정이 있으면 파일이 우선)
+_DEFAULT_SCOPE_OVERRIDES: dict[str, dict] = {
+    "20210727": {"scope": "all", "team": "", "note": "신해민 대리 — 사업부 소속(2026-12-03)",
+                 "updated_by": "seed", "updated_at": "2026-12-03"},
+}
+_scope_cache: dict = {"mtime": None, "data": None}
+
+
+def load_scope_overrides() -> dict[str, dict]:
+    """{emp_code: {scope, team, note, updated_by, updated_at}} — 파일 변경 시에만 다시 읽는다."""
+    try:
+        mtime = SCOPE_OVERRIDES_FILE.stat().st_mtime if SCOPE_OVERRIDES_FILE.exists() else None
+    except OSError:
+        mtime = None
+    if _scope_cache["data"] is not None and _scope_cache["mtime"] == mtime:
+        return _scope_cache["data"]
+    stored = _read_json(SCOPE_OVERRIDES_FILE, {})
+    data: dict[str, dict] = {k: dict(v) for k, v in _DEFAULT_SCOPE_OVERRIDES.items()}
+    if isinstance(stored, dict):
+        for k, v in stored.items():
+            if isinstance(v, dict) and v.get("scope") in SCOPE_CHOICES:
+                data[str(k).strip()] = v
+    _scope_cache["mtime"] = mtime
+    _scope_cache["data"] = data
+    return data
+
+
+def get_scope_override(emp_code: str) -> dict | None:
+    """유효한 개별 설정(all/team/self)만 반환. 없거나 default 면 None."""
+    ov = load_scope_overrides().get(str(emp_code or "").strip())
+    if ov and ov.get("scope") in ("all", "team", "self"):
+        return ov
+    return None
+
+
+def set_scope_override(emp_code: str, scope: str, team: str = "", updated_by: str = "", note: str = "") -> bool:
+    emp = str(emp_code or "").strip()
+    if scope not in SCOPE_CHOICES:
+        raise ValueError("invalid scope")
+    stored = _read_json(SCOPE_OVERRIDES_FILE, {})
+    if not isinstance(stored, dict):
+        stored = {}
+    stored[emp] = {
+        "scope": scope, "team": team if scope == "team" else "", "note": note,
+        "updated_by": updated_by, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    _write_json(SCOPE_OVERRIDES_FILE, stored)
+    _scope_cache["data"] = None  # 즉시 반영
+    return load_scope_overrides().get(emp, {}).get("scope") == scope  # 저장 확인
+
+
 def beta_access_allowed(emp_code: str) -> bool:
     """8/3 전에는 베타테스터와 관리자만, 8/3부터는 상위 화이트리스트 정책에 위임."""
     code = str(emp_code or "").strip()
