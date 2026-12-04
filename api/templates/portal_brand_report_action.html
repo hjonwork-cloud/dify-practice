@@ -34,6 +34,13 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
 .action-target-table td.mono{font-size:.75rem;color:#6b7280;}
 .target-badge{display:inline-block;margin-left:.4rem;background:#fed7aa;color:#9a3412;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
 .optout-badge{display:inline-block;margin-left:.4rem;background:#fee2e2;color:#b91c1c;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
+.action-target-table tbody tr.js-target-row.is-optout{background:#fef2f2;box-shadow:inset 3px 0 0 #ef4444;}
+.action-target-table tbody tr.js-target-row.is-optout:hover{background:#fee2e2;}
+.target-filter-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin:.2rem 0 .7rem;font-size:.82rem;}
+.target-filter-bar input[type=search],.target-filter-bar select{padding:.35rem .6rem;border:1px solid #d1d5db;border-radius:.4rem;font-size:.82rem;}
+.target-filter-bar input[type=search]{width:230px;}
+.target-filter-bar .tf-count{color:#6b7280;font-size:.78rem;margin-left:.2rem;}
+.target-sort-actions button.sorted{background:#1d4ed8;color:#fff;border-color:#1d4ed8;}
 .consent-badge{display:inline-block;margin-left:.4rem;border-radius:.3rem;padding:.05rem .4rem;font-size:.68rem;font-weight:800;vertical-align:middle;}
 .consent-badge.ok{background:#dcfce7;color:#166534;}
 .consent-badge.no{background:#e5e7eb;color:#6b7280;}
@@ -255,16 +262,29 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
 <article class="portal-panel">
   <div class="portal-panel-head">
     <div><p class="eyebrow">ACTION TARGETS</p><h2>가맹점별 현황 · 액션 실행</h2>
-    <p>{{ report.prev_ym }} 기준. 전체 {{ report.customers|length }}개 가맹점 · 매출 내림차순 · 제안 대상(범용비중 {{ report.threshold }}% 미만) {{ report.target_count }}건</p></div>
+    <p>{{ report.prev_ym }} 기준. 전체 {{ report.customers|length }}개 가맹점 · 제안 대상(범용비중 {{ report.threshold }}% 미만) {{ report.target_count }}건{% set _optout_n = report.customers|selectattr('is_optout')|list|length %}{% if _optout_n %} · <b style="color:#b91c1c;">🚫 수신거부 {{ _optout_n }}건</b>{% endif %}</p></div>
     <div class="target-sort-actions">
       <button type="button" class="sap-open-btn" onclick="document.getElementById('sapModal').classList.add('open')">🔧 SAP 브릿지</button>
-      <button type="button" onclick="sortTargets('sales')">매출↓</button>
-      <button type="button" onclick="sortTargets('generic')">범용상품↓</button>
-      <button type="button" onclick="sortTargets('gp')">범용GP↓</button>
-      <button type="button" onclick="sortTargets('reco')">추천품목↓</button>
-      <button type="button" onclick="sortTargets('opportunity')">기회매출↓</button>
-      <button type="button" onclick="sortTargets('targetSales')">타겟매출↓</button>
+      <button type="button" class="sort-btn" data-key="code" data-label="코드" onclick="sortTargets('code')">코드</button>
+      <button type="button" class="sort-btn" data-key="name" data-label="이름" onclick="sortTargets('name')">이름</button>
+      <button type="button" class="sort-btn" data-key="sales" data-label="매출" onclick="sortTargets('sales')">매출↓</button>
+      <button type="button" class="sort-btn" data-key="generic" data-label="범용상품" onclick="sortTargets('generic')">범용상품↓</button>
+      <button type="button" class="sort-btn" data-key="gp" data-label="범용GP" onclick="sortTargets('gp')">범용GP↓</button>
+      <button type="button" class="sort-btn" data-key="reco" data-label="추천품목" onclick="sortTargets('reco')">추천품목↓</button>
+      <button type="button" class="sort-btn" data-key="opportunity" data-label="기회매출" onclick="sortTargets('opportunity')">기회매출↓</button>
+      <button type="button" class="sort-btn" data-key="targetSales" data-label="타겟매출" onclick="sortTargets('targetSales')">타겟매출↓</button>
     </div>
+  </div>
+
+  <div class="target-filter-bar">
+    <input type="search" id="targetSearch" placeholder="가맹점코드 / 가맹점명 검색" autocomplete="off" oninput="applyTargetFilter()">
+    <select id="targetStatusFilter" onchange="applyTargetFilter()">
+      <option value="">전체 (수신 상태)</option>
+      <option value="optout">🚫 수신거부만</option>
+      <option value="no-optout">수신거부 제외</option>
+      <option value="consent">✔ 수신동의 완료만</option>
+    </select>
+    <span class="tf-count" id="targetMatchCount"></span>
   </div>
 
   <div class="action-table-wrap">
@@ -277,7 +297,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
       </thead>
       <tbody id="targetTableBody">
         {% for c in report.customers %}
-        <tr class="js-target-row {% if c.is_target %}is-target{% endif %}"
+        <tr class="js-target-row {% if c.is_target %}is-target{% endif %}{% if c.is_optout %} is-optout{% endif %}"
             data-code="{{ c.customer_code }}"
             data-name="{{ c.customer_name|e }}"
             data-sales="{{ c.sales_m }}"
@@ -336,16 +356,25 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
   const brandAvg    = {{ report.brand_avg }};
   const threshold   = {{ report.threshold }};
 
+  // 로컬(브라우저 시간대=KST) 기준 YYYY-MM-DD. (toISOString은 UTC라 오전 9시 이전 날짜가 하루 어긋남)
+  function _localDateStr(d) {
+    const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, '0'), day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
   // ─── ACTION TARGETS 페이저 (전체 가맹점, 10개씩) ───
   const perPage = 10;
   let targetCurrentPage = 1;
   function targetPage(delta) {
-    const rows = Array.from(document.querySelectorAll('#targetTableBody > tr.js-target-row'));
+    const all = Array.from(document.querySelectorAll('#targetTableBody > tr.js-target-row'));
+    // 검색/필터(applyTargetFilter)로 숨긴 행은 페이지 계산에서 제외
+    const rows = all.filter(r => r.dataset.hide !== '1');
     const total = Math.max(1, Math.ceil(rows.length / perPage));
     targetCurrentPage = Math.min(Math.max(1, targetCurrentPage + delta), total);
     const start = (targetCurrentPage - 1) * perPage;
-    rows.forEach((r, i) => {
-      const show = i >= start && i < start + perPage;
+    const shownSet = new Set(rows.slice(start, start + perPage));
+    all.forEach(r => {
+      const show = shownSet.has(r);
       r.style.display = show ? '' : 'none';
       const detail = r.nextElementSibling;
       if (detail && detail.classList.contains('action-detail-row')) {
@@ -361,20 +390,62 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     const cur = document.getElementById('targetCur'), tot = document.getElementById('targetTot');
     if (cur) cur.textContent = targetCurrentPage;
     if (tot) tot.textContent = total;
+    const cnt = document.getElementById('targetMatchCount');
+    if (cnt) {
+      const filtered = rows.length !== all.length;
+      cnt.textContent = filtered ? `검색 결과 ${rows.length}개 / 전체 ${all.length}개` : '';
+    }
   }
-  targetPage(0);
   window.targetPage = targetPage;
 
+  // ─── 검색 / 수신 상태 필터 ──────────────────────────────
+  window.applyTargetFilter = function() {
+    const norm = s => String(s || '').toLowerCase().replace(/\s+/g, '');
+    const q = norm(document.getElementById('targetSearch')?.value);
+    const st = document.getElementById('targetStatusFilter')?.value || '';
+    document.querySelectorAll('#targetTableBody > tr.js-target-row').forEach(r => {
+      let ok = true;
+      if (q && !(norm(r.dataset.code).includes(q) || norm(r.dataset.code.replace(/^0+/, '')).includes(q) || norm(r.dataset.name).includes(q))) ok = false;
+      if (ok && st === 'optout' && r.dataset.optout !== '1') ok = false;
+      if (ok && st === 'no-optout' && r.dataset.optout === '1') ok = false;
+      if (ok && st === 'consent' && r.dataset.consent !== '1') ok = false;
+      r.dataset.hide = ok ? '0' : '1';
+    });
+    targetCurrentPage = 1;
+    targetPage(0);
+  };
+  targetPage(0);
+
   // ─── 정렬 ──────────────────────────────────────────
+  // ─── 정렬 (같은 버튼을 다시 누르면 내림차순 ↔ 오름차순 토글) ───────────────
+  const _sortState = { key: 'sales', dir: 'desc' };
+  const _TEXT_SORT_KEYS = new Set(['code', 'name']);
   window.sortTargets = function(key) {
+    const isText = _TEXT_SORT_KEYS.has(key);
+    if (_sortState.key === key) {
+      _sortState.dir = _sortState.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      _sortState.key = key;
+      _sortState.dir = isText ? 'asc' : 'desc';   // 코드/이름은 오름차순, 숫자 지표는 내림차순이 기본
+    }
+    const sign = _sortState.dir === 'asc' ? 1 : -1;
     const tbody = document.getElementById('targetTableBody');
     const rows = Array.from(tbody.querySelectorAll('tr.js-target-row'));
-    rows.sort((a, b) => Number(b.dataset[key] || 0) - Number(a.dataset[key] || 0));
+    rows.sort((a, b) => {
+      if (isText) return sign * String(a.dataset[key] || '').localeCompare(String(b.dataset[key] || ''), 'ko');
+      return sign * (Number(a.dataset[key] || 0) - Number(b.dataset[key] || 0));
+    });
     rows.forEach(r => {
       const detail = r.nextElementSibling;
       tbody.appendChild(r);
       if (detail && detail.classList.contains('action-detail-row')) tbody.appendChild(detail);
     });
+    document.querySelectorAll('.target-sort-actions .sort-btn').forEach(btn => {
+      const on = btn.dataset.key === key;
+      btn.classList.toggle('sorted', on);
+      btn.textContent = btn.dataset.label + (on ? (_sortState.dir === 'asc' ? '↑' : '↓') : (_TEXT_SORT_KEYS.has(btn.dataset.key) ? '' : '↓'));
+    });
+    targetCurrentPage = 1;
     targetPage(0);
   };
 
@@ -417,8 +488,9 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     const optoutLink = data.optout_link || '';
 
     // 오늘 / 1개월 후 기본 날짜
+    // 주의: toISOString()은 UTC 기준이라 한국시간 09시 이전에는 '전날' 날짜가 나온다 → 로컬(KST) 기준 날짜 사용
     const today = new Date();
-    const dateStr = d => d.toISOString().slice(0, 10);
+    const dateStr = _localDateStr;
     const d1 = dateStr(today);
     const d2 = dateStr(new Date(today.getFullYear(), today.getMonth() + 1, today.getDate()));
 
@@ -482,6 +554,8 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     function _rebuildDmMsg() {
       const visibleRows = tbody.querySelectorAll('tr');
       const lines = [];
+      // '판가 함께 표기' 체크 시 설정판가(원)를 품목 뒤에 붙인다. 값이 없거나 0이면 가격 없이 표기.
+      const showPrice = !!document.getElementById(`dmShowPrice_${uid}`)?.checked;
       visibleRows.forEach(tr => {
         const idx = parseInt(tr.dataset.rowIdx, 10);
         if (isNaN(idx)) return;
@@ -489,7 +563,12 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
         if (!p) return;
         const code = p.product_code || '';
         const name = p.product_name || p.product_code || '';
-        lines.push(`- [${code}] ${name}`);
+        let priceTxt = '';
+        if (showPrice) {
+          const pv = parseInt(document.getElementById(`price_${uid}_${idx}`)?.value || '0', 10);
+          if (pv > 0) priceTxt = ` : ${pv.toLocaleString('ko-KR')}원`;
+        }
+        lines.push(`- [${code}] ${name}${priceTxt}`);
       });
       const productLines = lines.length ? lines.join('\n') : '- 추천 후보 상품 확인 필요';
       let newMsg =
@@ -555,6 +634,10 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
           onclick="window.addManualRow('${uid}')">＋ 직접 입력 행 추가</button>
       <button class="tbl-ctrl-btn dm-confirm" type="button"
           onclick="window._confirmDm_${uid}()">✅ 품목 확정 · DM 반영</button>
+      <label style="display:inline-flex;align-items:center;gap:.3rem;font-size:.78rem;color:#374151;cursor:pointer;"
+          title="품목 확정 시 DM 문구의 추천 품목 뒤에 설정판가(원)를 함께 표기합니다">
+        <input type="checkbox" id="dmShowPrice_${uid}"> 판가 함께 표기
+      </label>
       <div class="price-date-row" style="margin:0 0 0 auto;">
         <div class="action-section-title" style="margin:0 .5rem 0 0;">적용기간</div>
         <label>시작 <input type="date" id="dateFrom_${uid}" value="${d1}"></label>
@@ -563,6 +646,10 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
       </div>
     `;
     pricePanel.appendChild(ctrlRow);
+    // '판가 함께 표기' 변경 시 품목 확정 상태를 해제 → 다시 [품목 확정 · DM 반영]을 눌러 문구에 반영하도록 유도
+    ctrlRow.querySelector(`#dmShowPrice_${uid}`)?.addEventListener('change', () => {
+      _confirmed[uid] = false; checkPricePanelBtns(uid);
+    });
     // appendMoreRows 를 전역 접근용으로 노출
     window[`_appendMoreRows_${uid}`] = appendMoreRows;
     // 초기 버튼 상태
@@ -816,7 +903,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     if (schedRow) schedRow.style.display = withinWindow ? 'none' : 'flex';
     if (warnEl) warnEl.style.display = withinWindow ? 'none' : 'block';
     const dateEl = document.getElementById('dmModalDate');
-    if (dateEl) dateEl.value = new Date().toISOString().slice(0, 10);
+    if (dateEl) dateEl.value = _localDateStr(new Date());
     const hourEl = document.getElementById('dmModalHour');
     if (hourEl && !withinWindow) hourEl.value = String(DM_SEND_HOUR_START);
     document.getElementById('dmModal')?.classList.add('open');

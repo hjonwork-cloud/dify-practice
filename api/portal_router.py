@@ -2914,6 +2914,63 @@ def _enrich_action_targets(report: dict, brand_name: str, adoption_rate_min: flo
     report["opportunity_effect_target_m"] = _money_m(opportunity_effect_target_raw)
 
 
+def _liquor_only_customer_codes(ym: str) -> set[str]:
+    """해당 월 T_MAIN 에서 `지점명`에 '주류'가 들어간 지점(예: 외식1팀_주류(시화), (FC)영남지점_주류(일죽))
+    으로만 거래한 거래처 코드 집합. 주류 거래처는 일반 지점 거래와 겹치지 않고 전부 FC전용상품으로만
+    집계되어 범용비중 0% → 항상 '제안 대상'으로 잡히는 문제가 있어 액션 실행 목록에서 제외한다.
+    (조회 실패 시 빈 집합 → 기존 동작 유지). 30분 캐시."""
+    if not ym:
+        return set()
+    key = f"liquor_only_codes:{ym}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
+    import main
+    try:
+        rows = _q(f"""
+            SELECT `거래처` AS customer_code
+            FROM {main.T_MAIN}
+            WHERE `년월` = {_sql(ym)}
+              AND `거래처` IN (
+                  SELECT DISTINCT `거래처` FROM {main.T_MAIN}
+                  WHERE `년월` = {_sql(ym)} AND COALESCE(`지점명`, '') LIKE '%주류%'
+              )
+            GROUP BY `거래처`
+            HAVING SUM(CASE WHEN COALESCE(`지점명`, '') LIKE '%주류%' THEN 0 ELSE 1 END) = 0
+        """) or []
+    except Exception:
+        logger.exception("[brand-report/action] 주류 거래처 조회 실패 — 제외 없이 진행 (ym=%s)", ym)
+        return set()
+    return _cache_set(key, {str(r.get("customer_code") or "") for r in rows if r.get("customer_code")})
+
+
+def _drop_liquor_customers(report: dict) -> int:
+    """액션 실행(ACTION TARGETS) 가맹점 목록에서 주류 지점 거래처를 제거하고, 이에 의존하는 합계를
+    다시 계산한다. 제거한 거래처 수를 반환. (VOC #12 '주류코드 제외 요청')"""
+    customers = report.get("customers") or []
+    ym = str(report.get("selected_ym") or report.get("prev_ym") or "")
+    if not customers or not ym:
+        return 0
+    liquor = _liquor_only_customer_codes(ym)
+    if not liquor:
+        return 0
+    kept = [c for c in customers if str(c.get("customer_code") or "") not in liquor]
+    dropped = [c for c in customers if str(c.get("customer_code") or "") in liquor]
+    if not dropped:
+        return 0
+    report["customers"] = kept
+    report["targets"] = [c for c in kept if c.get("is_target")]
+    report["target_count"] = len(report["targets"])
+    # 제안 가능 매출/기대 이익은 제안 대상 가맹점 합계에서 파생 → 제외 후 값으로 재계산
+    prop = sum(float(c.get("proposal_possible_sales_m") or 0) for c in report["targets"])
+    report["proposal_possible_sales_m"] = int(round(prop))
+    gp = float(report.get("generic_gp_rate") or 0)
+    report["expected_profit_increase_m"] = int(round(report["proposal_possible_sales_m"] * gp / 100.0))
+    if report.get("brand_total_sales_m") is not None:
+        report["brand_total_sales_m"] = max(
+            0, int(round(float(report["brand_total_sales_m"] or 0) - sum(float(c.get("sales_m") or 0) for c in dropped))))
+    return len(dropped)
+
 @router.get("/brand-report/action", response_class=HTMLResponse)
 async def brand_report_action_page(
     request: Request,
@@ -2931,6 +2988,11 @@ async def brand_report_action_page(
         _action_emp = access_control.ADMIN_EMP_CODE
     report = brand_report(brand or None, emp_code=_action_emp,
                           threshold_pct=threshold, customer_page=customer_page, target_page=target_page)
+    # 주류 지점 거래처는 액션 실행 대상에서 제외 (enrich 이전에 제거해 불필요한 조회도 줄인다)
+    try:
+        _drop_liquor_customers(report)
+    except Exception:
+        logger.exception("[brand-report/action] 주류 거래처 제외 처리 실패 — 원본 목록으로 진행")
     # 타매장 사용률(채택률) 기준: 가맹점 구성이 다양한 브랜드는 SKU 단위로 기본값(30%)을 넘는
     # 상품이 전혀 없어 추천/기회매출액이 항상 0이 될 수 있다. 화면의 "채택률 기준 낮추기" 버튼으로
     # 30→20→10→0% 단계적으로 낮춰 재계산할 수 있게 한다.
