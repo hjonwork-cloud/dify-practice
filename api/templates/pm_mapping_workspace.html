@@ -839,7 +839,7 @@ async function bulkApproveHigh() {
 
   btn.disabled = false;
   btn.textContent = '⚡ 고신뢰 일괄 매핑 확정';
-  showToast(`✅ ${successCount}건 매핑 완료${failCount>0?' / ⚠️ '+failCount+'건 실패':''}`);
+  _wsToast(`✅ ${successCount}건 매핑 완료${failCount>0?' / ⚠️ '+failCount+'건 실패':''}`);
   hideBulkBar();
 
   // 목록에서 매핑 완료 항목 제거 후 재렌더
@@ -1104,10 +1104,10 @@ function selectSuggest(productKey, sugIdx) {
 function updateSelectBulkBar() {
   const bar = document.getElementById('selectBulkBar');
   const cnt = selectedMap.size;
-  document.getElementById('selectBulkCount').textContent = cnt;
-  document.getElementById('selectBulkMsg').textContent = `${cnt}건 선택됨`;
-  document.getElementById('btnSelectBulkMap').disabled = cnt === 0;
-  bar.classList.toggle('visible', cnt > 0);
+  const _c = document.getElementById('selectBulkCount'); if (_c) _c.textContent = cnt;
+  const _m = document.getElementById('selectBulkMsg');   if (_m) _m.textContent = `${cnt}건 선택됨`;
+  const _b = document.getElementById('btnSelectBulkMap'); if (_b) _b.disabled = cnt === 0;
+  if (bar) bar.classList.toggle('visible', cnt > 0);
 }
 
 function clearSelectedMap() {
@@ -1163,7 +1163,7 @@ async function bulkMapSelected() {
     }
   } catch(e) { failCount = items.length; }
 
-  showToast(`✅ ${successCount}건 매핑 완료${failCount>0?' / ⚠️ '+failCount+'건 실패':''}`);
+  _wsToast(`✅ ${successCount}건 매핑 완료${failCount>0?' / ⚠️ '+failCount+'건 실패':''}`);
 
   // 매핑 완료 항목 목록에서 제거 후 재렌더
   const mappedKeys = new Set(selectedMap.keys());
@@ -1615,7 +1615,7 @@ async function confirmMapping() {
     });
     const d = await r.json();
     if (d.ok) {
-      showToast(`✅ ${d.added}개 매핑 저장 완료!`);
+      _wsToast(`✅ ${d.added}개 매핑 저장 완료!`);
 
       // 개선필요 플래그 ON 상태면 피드백 저장
       if (improveFlagSet.has(modalPlatKey)) {
@@ -1638,25 +1638,32 @@ async function confirmMapping() {
               platform_name:     origItem?.product_name || '',
             }),
           });
-          showToast('피드백 저장 완료 — 다음 분석부터 반영됩니다');
+          _wsToast('피드백 저장 완료 — 다음 분석부터 반영됩니다');
           improveFlagSet.delete(modalPlatKey);
         } catch(fe) {
           console.warn('피드백 저장 실패', fe);
         }
       }
 
-      closeModal();
-      // 해당 카드를 목록에서 제거 (completed)
-      const cardEl = document.querySelector(`.suggest-card[data-key="${CSS.escape(modalPlatKey)}"]`);
-      if (cardEl) cardEl.remove();
-      // suggestItems / selectedMap에서도 제거
-      suggestItems = suggestItems.filter(i => i.product_key !== modalPlatKey);
-      selectedMap.delete(modalPlatKey);
-      updateSelectBulkBar();
+      // 저장은 이미 성공 — 이후 화면 갱신 중 오류가 나도 '저장 실패'로 보이지 않게 분리
+      try {
+        closeModal();
+        // 해당 카드를 목록에서 제거 (completed)
+        const cardEl = document.querySelector(`.suggest-card[data-key="${CSS.escape(modalPlatKey)}"]`);
+        if (cardEl) cardEl.remove();
+        // suggestItems / selectedMap에서도 제거
+        suggestItems = suggestItems.filter(i => i.product_key !== modalPlatKey);
+        selectedMap.delete(modalPlatKey);
+        updateSelectBulkBar();
+      } catch (ue) {
+        console.error('[confirmMapping] 저장 후 화면 갱신 오류', ue);
+        alert('매핑은 저장되었지만 화면 갱신 중 오류가 발생했습니다. 새로고침 해 주세요.\n(' + ue.message + ')');
+      }
     } else {
       alert('오류: ' + (d.error || '알 수 없는 오류'));
     }
   } catch(e) {
+    console.error('[confirmMapping] 저장 실패', e);
     alert('저장 실패: ' + e.message);
   }
   btn.disabled = false;
@@ -1673,7 +1680,7 @@ function closeModal() {
 }
 
 // Toast
-function showToast(msg) {
+function _wsToast(msg) {
   let t = document.getElementById('globalToast');
   if (!t) {
     t = document.createElement('div');
