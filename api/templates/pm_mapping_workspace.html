@@ -200,6 +200,10 @@
 .word-chip.reset { border-color:#d1d5db; background:#f9fafb; color:#6b7280; }
 .word-chip.preset { border-color:#4f46e5; background:#fff; color:#4f46e5; font-weight:600; }
 .word-chip-label { font-size:11px; color:#9ca3af; min-width:62px; }
+.excl-row { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+.excl-input { flex:1; max-width:260px; padding:3px 8px; border:1px solid #fecaca; background:#fef2f2; border-radius:6px; font-size:12px; }
+.excl-input:focus { outline:none; border-color:#f87171; }
+.excl-info { font-size:11px; color:#dc2626; white-space:nowrap; }
 
 .tag-badge { display:inline-block; font-size:10px; padding:1px 7px; border-radius:10px; font-weight:700; margin-left:6px; vertical-align:middle; }
 .tag-badge.normal     { background:#e5e7eb; color:#374151; }
@@ -332,6 +336,11 @@
       <div class="modal-left">
         <div class="modal-section-title">유사 플랫폼 상품 <span style="color:#9ca3af;font-weight:400;text-transform:none">(전체 셀러)</span></div>
         <div id="ourWordChips"></div>
+        <div class="excl-row">
+          <span class="word-chip-label" style="min-width:62px">제외 단어</span>
+          <input type="text" id="modalExclude" class="excl-input" placeholder="포함된 결과를 빼기 (공백/쉼표로 구분)" oninput="refreshModalList()">
+          <span id="modalExcludeInfo" class="excl-info"></span>
+        </div>
         <input type="text" class="search-box" id="modalSearch" placeholder="상품명 필터... (*단어*단어* 형태 가능)" oninput="filterModalList()">
         <div id="modalPlatList"></div>
       </div>
@@ -1223,6 +1232,7 @@ async function openMappingModal(productKey) {
   setTag('normal');
   // 검색창 이력 초기화 (이전 팝업 검색어가 남지 않도록)
   document.getElementById('modalSearch').value = '';
+  document.getElementById('modalExclude').value = '';
   document.getElementById('mappingModal').classList.add('open');
   document.getElementById('modalTitle').textContent = `매핑 확정 — ${item.display_name || item.product_name}`;
   // 팬업 개선필요 버튼을 카드의 현재 플래그 상태와 동기화
@@ -1410,7 +1420,17 @@ function renderModalPlatList(query) {
     const extraLocked = lockedItems.filter(r => !filteredKeys.has(r.product_key));
     displayItems = [...extraLocked, ...filtered];
   }
-  const filtered = displayItems;
+  // 제외 단어: 포함된 상품은 숨김 (이미 체크한 항목은 유지)
+  const exWords = _excludeWords();
+  const infoEl = document.getElementById('modalExcludeInfo');
+  let filtered = displayItems;
+  if (exWords.length) {
+    const before = displayItems.length;
+    filtered = displayItems.filter(r => modalChecked.has(r.product_key) || !_hitExclude(r, exWords));
+    if (infoEl) infoEl.textContent = (before - filtered.length) + '건 제외됨';
+  } else if (infoEl) {
+    infoEl.textContent = '';
+  }
   if (!filtered.length) {
     document.getElementById('modalPlatList').innerHTML = '<p style="color:#9ca3af;font-size:13px;text-align:center;padding:20px">유사 상품 없음</p>';
     return;
@@ -1453,6 +1473,17 @@ function renderModalPlatList(query) {
 // '...참깨...시아스...'인데 검색어가 '*시아스*참*') 매칭이 실패해 입력 도중
 // 결과가 사라지는 문제가 있었다. 토큰별 포함 여부만 확인하도록 수정.
 let _modalSearchTimer = null;
+function _excludeWords() {
+  const el = document.getElementById('modalExclude');
+  return ((el && el.value) || '').split(/[\s,*]+/).map(t => t.trim().toLowerCase()).filter(Boolean);
+}
+function _hitExclude(item, words) {
+  const target = ((item.display_name || item.product_name || '') + ' ' + (item.product_name || '')).toLowerCase();
+  return words.some(w => target.includes(w));
+}
+function refreshModalList() {
+  renderModalPlatList((document.getElementById('modalSearch').value || '').trim());
+}
 function _matchQuery(query, item) {
   const target = ((item.display_name || item.product_name || '') + ' ' + (item.product_name || '')).toLowerCase();
   if (query.includes('*')) {
