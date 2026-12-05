@@ -184,6 +184,23 @@
 
 .search-box { width:100%; padding:8px 12px; border:1px solid #d1d5db; border-radius:8px; font-size:13px; margin-bottom:10px; }
 
+/* 우리 상품명 단어 칩 (클릭 시 검색창에 *단어* 추가) */
+#ourWordChips { display:flex; flex-direction:column; gap:4px; margin-bottom:8px; }
+#ourWordChips:empty { display:none; }
+#ourWordChips .chip-row { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.word-chip { border:1px solid #c7d2fe; background:#eef2ff; color:#4338ca; border-radius:14px; padding:3px 10px; font-size:12px; cursor:pointer; line-height:1.4; }
+.word-chip:hover { filter:brightness(.96); }
+.word-chip.sub { border-style:dashed; background:#fff; font-size:11px; padding:2px 8px; }
+.word-chip.cat-brand  { border-color:#fbcfe8; background:#fdf2f8; color:#be185d; }
+.word-chip.cat-ptype  { border-color:#bbf7d0; background:#f0fdf4; color:#15803d; }
+.word-chip.cat-noodle { border-color:#fde68a; background:#fffbeb; color:#b45309; }
+.word-chip.cat-size   { border-color:#bae6fd; background:#f0f9ff; color:#0369a1; }
+.word-chip.cat-etc    { border-color:#e5e7eb; background:#f9fafb; color:#6b7280; }
+.word-chip.active { background:#4f46e5 !important; color:#fff !important; border-color:#4f46e5 !important; }
+.word-chip.reset { border-color:#d1d5db; background:#f9fafb; color:#6b7280; }
+.word-chip.preset { border-color:#4f46e5; background:#fff; color:#4f46e5; font-weight:600; }
+.word-chip-label { font-size:11px; color:#9ca3af; min-width:62px; }
+
 .tag-badge { display:inline-block; font-size:10px; padding:1px 7px; border-radius:10px; font-weight:700; margin-left:6px; vertical-align:middle; }
 .tag-badge.normal     { background:#e5e7eb; color:#374151; }
 .tag-badge.substitute { background:#fef3c7; color:#b45309; }
@@ -314,7 +331,8 @@
       <!-- 좌: 유사 플랫폼 상품 (전체 셀러) -->
       <div class="modal-left">
         <div class="modal-section-title">유사 플랫폼 상품 <span style="color:#9ca3af;font-weight:400;text-transform:none">(전체 셀러)</span></div>
-        <input type="text" class="search-box" id="modalSearch" placeholder="상품명 필터..." oninput="filterModalList()">
+        <div id="ourWordChips"></div>
+        <input type="text" class="search-box" id="modalSearch" placeholder="상품명 필터... (*단어*단어* 형태 가능)" oninput="filterModalList()">
         <div id="modalPlatList"></div>
       </div>
       <!-- 우: 우리 상품 + 태그/배수 -->
@@ -1244,7 +1262,122 @@ async function openMappingModal(productKey) {
   updateConfirmBtn();
 }
 
+// ── 우리 상품명 단어 칩: 클릭하면 검색창에 *단어*단어* 형태로 추가/제거 ──
+// 분류: brand(브랜드) / ptype(파스타종류) / noodle(면종류) / size(용량) / etc(기타)
+// 사전에 있는 단어는 최장일치로 분리하고, 사전에 없는 앞부분 한글은 브랜드로 간주.
+const _CAT_LABEL = { brand:'브랜드', ptype:'파스타종류', noodle:'면종류', size:'용량', etc:'기타' };
+const _CAT_ORDER = ['brand','ptype','noodle','size','etc'];
+const _WORD_DICT = (() => {
+  const d = {};
+  const reg = (cat, s) => s.split(/\s+/).forEach(w => { if (w) d[w] = cat; });
+  reg('brand', '데체코 바릴라 라구스토 둘체 오뚜기 폰타나 산마르코 리스토란테 보르게제 크니치 델몬트');
+  reg('ptype', `딸리아뗄레 탈리아텔레 딸리아텔레 탈리아뗄레 스파게티니 스파게티 스파게띠 펜네 푸실리 링귀니 링귀네
+    페투치네 페투치니 라자냐 라쟈냐 마카로니 파르팔레 리가토니 부카티니 카펠리니 앙헬헤어 파파르델레
+    오레키에테 콘킬리에 라비올리 토르텔리니 뇨끼 리조니 오르조 탈리올리니 엘보 파펠레 부타티니 칸넬로니`);
+  reg('noodle', '파스타 냉동면 생면 건면 누들 칼국수 쌀국수 국수 소면 당면 우동');
+  return d;
+})();
+const _WORD_KEYS = Object.keys(_WORD_DICT).sort((a, b) => b.length - a.length);
+
+function _segmentKorean(tok, isFirst) {
+  const out = [];
+  let buf = '', i = 0, firstBuf = isFirst;
+  const flush = () => {
+    if (!buf) return;
+    out.push({ w: buf, cat: firstBuf ? 'brand' : 'etc' });
+    buf = '';
+    firstBuf = false;
+  };
+  while (i < tok.length) {
+    const hit = _WORD_KEYS.find(k => tok.startsWith(k, i));
+    if (hit) {
+      flush();
+      out.push({ w: hit, cat: _WORD_DICT[hit] });
+      firstBuf = false;
+      i += hit.length;
+    } else {
+      buf += tok[i++];
+    }
+  }
+  flush();
+  return out;
+}
+
+function _splitOurWords(name) {
+  const out = [];
+  const seen = new Set();
+  const add = (w, cat, sub) => { if (w && !seen.has(w.toLowerCase())) { seen.add(w.toLowerCase()); out.push({ w, cat, sub: !!sub }); } };
+  const re = /\d+(?:\.\d+)?\s?(?:kg|g|ml|l|리터|입|개|봉|팩|ea|pk)(?![A-Za-z])|[가-힣]+|[A-Za-z]+\d*|\d+(?:\.\d+)?/gi;
+  const toks = String(name || '').match(re) || [];
+  let firstKorean = true;
+  toks.forEach(t => {
+    if (/^[가-힣]+$/.test(t)) {
+      _segmentKorean(t, firstKorean).forEach(o => add(o.w, o.cat));
+      firstKorean = false;
+    } else if (/^\d/.test(t) && /[A-Za-z가-힣]$/.test(t)) {
+      const t2 = t.replace(/\s+/g, '');
+      add(t2, 'size');
+      const num = t2.match(/^\d+(?:\.\d+)?/);
+      if (num) add(num[0], 'size', true);   // 숫자만 ("500g" → "500")
+    } else {
+      add(t, 'etc');
+    }
+  });
+  return out;
+}
+function _searchTokens() {
+  return (document.getElementById('modalSearch').value || '').split('*').map(t => t.trim()).filter(Boolean);
+}
+function _syncWordChips() {
+  const cur = new Set(_searchTokens().map(t => t.toLowerCase()));
+  document.querySelectorAll('#ourWordChips .word-chip[data-w]').forEach(b => {
+    b.classList.toggle('active', cur.has(b.dataset.w.toLowerCase()));
+  });
+}
+let _ourWords = [];
+function renderOurWordChips(s) {
+  const box = document.getElementById('ourWordChips');
+  if (!box) return;
+  _ourWords = (s && s.product_name) ? _splitOurWords(s.product_name) : [];
+  if (!_ourWords.length) { box.innerHTML = ''; return; }
+  let h = '';
+  _CAT_ORDER.forEach(cat => {
+    const ws = _ourWords.filter(o => o.cat === cat);
+    if (!ws.length) return;
+    h += `<div class="chip-row"><span class="word-chip-label">${_CAT_LABEL[cat]}</span>` +
+      ws.map(o => `<button type="button" class="word-chip cat-${cat}${o.sub ? ' sub' : ''}" data-w="${escHtml(o.w)}" onclick="toggleWordChip(this.dataset.w)">${escHtml(o.w)}</button>`).join('') +
+      '</div>';
+  });
+  h += '<div class="chip-row"><span class="word-chip-label"></span>' +
+    '<button type="button" class="word-chip preset" onclick="applyCoreWords()" title="브랜드·용량을 빼고 종류 단어만으로 검색">브랜드·용량 빼고 검색</button>' +
+    '<button type="button" class="word-chip reset" onclick="clearWordChips()">초기화</button></div>';
+  box.innerHTML = h;
+  _syncWordChips();
+}
+// 브랜드·용량 단어를 제외한 나머지(파스타종류·면종류·기타 중 영문코드 제외)로 검색
+function applyCoreWords() {
+  const core = _ourWords.filter(o => (o.cat === 'ptype' || o.cat === 'noodle')).map(o => o.w);
+  const toks = core.length ? core : _ourWords.filter(o => o.cat !== 'brand' && o.cat !== 'size' && !o.sub).map(o => o.w);
+  document.getElementById('modalSearch').value = toks.length ? '*' + toks.join('*') + '*' : '';
+  _syncWordChips();
+  filterModalList();
+}
+function toggleWordChip(w) {
+  const toks = _searchTokens();
+  const idx = toks.findIndex(t => t.toLowerCase() === w.toLowerCase());
+  if (idx >= 0) toks.splice(idx, 1); else toks.push(w);
+  document.getElementById('modalSearch').value = toks.length ? '*' + toks.join('*') + '*' : '';
+  _syncWordChips();
+  filterModalList();
+}
+function clearWordChips() {
+  document.getElementById('modalSearch').value = '';
+  _syncWordChips();
+  filterModalList();
+}
+
 function renderOurCandidate(s) {
+  renderOurWordChips(s);
   if (!s || !s.our_product_code) {
     document.getElementById('modalOurCandidate').innerHTML = '<p style="color:#9ca3af;font-size:13px">제안된 우리 상품이 없습니다.</p>';
     return;
@@ -1331,6 +1464,7 @@ function _matchQuery(query, item) {
 }
 function filterModalList() {
   clearTimeout(_modalSearchTimer);
+  _syncWordChips();
   const query = (document.getElementById('modalSearch').value || '').trim();
   if (!query) {
     modalPlatItems = [...modalPlatItemsBase];
