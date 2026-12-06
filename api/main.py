@@ -81,6 +81,13 @@ try:
 except Exception:
     import logging as _logging, traceback as _tb
     _logging.getLogger(__name__).error(f"[bt] 시뮬레이터 라우터 로드 실패:\n{_tb.format_exc()}")
+# ── 읽기 전용 Export API (토큰 인증, 가격모니터 매핑) ────────────────────────
+try:
+    from export_router import router as _export_router
+    app.include_router(_export_router)
+except Exception:
+    import logging as _logging, traceback as _tb
+    _logging.getLogger(__name__).error(f"[export] 라우터 로드 실패:\n{_tb.format_exc()}")
 import admin_db  # VOC 접수 / 공개 FAQ 자동응답
 
 # ── 크롤러 스케줄러 (매일 03:00 KST) ────────────────────────────────────────
