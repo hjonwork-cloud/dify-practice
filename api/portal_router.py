@@ -415,6 +415,8 @@ def _portal_user(emp_code: str) -> dict | None:
         return None
     _sync_team_leaders()
     user = _portal_user_base(code)
+    if user is not None and not user.get("is_admin") and _portal_login_block_reason(code, user.get("team", "")):
+        return None
     if user is not None and not user.get("is_admin"):
         _ov = access_control.get_scope_override(code)
         if _ov:
@@ -428,6 +430,52 @@ def _is_access_revoked(emp_code: str) -> bool:
         return str(emp_code).strip() in {str(x).strip() for x in _m._load_blacklist()}
     except Exception:
         return False
+
+
+# ── 포털 로그인 게이트: '등록'(카카오봇 등록 사용자) + 허용 소속 ────────────────────────────────────
+# /admin/users 의 '등록' 상태이면서 소속이 access_control.PORTAL_LOGIN_TEAMS 에 속해야만 로그인/세션 유지를 허용한다.
+# (관리자 계정은 적용 제외)
+_REG_CACHE: dict = {"mtime": None, "codes": frozenset()}
+
+
+def _registered_emp_codes() -> frozenset | None:
+    """카카오봇 등록 사용자 사번 집합(파일 mtime 기준 캐시). 파일이 없거나 비어 있으면 None(=판단 불가).
+    등록 파일 읽기 실패로 전원이 로그인 불가가 되는 것을 막기 위해, 판단 불가 시에는 등록 여부 검사를 건너뛴다."""
+    try:
+        import main as _m
+        mt = os.path.getmtime(_m._USERS_FILE)
+        if _REG_CACHE["mtime"] != mt:
+            codes = frozenset(
+                c for c in (str(i.get("emp_code", "")).strip() for i in _m._load_users().values()) if c
+            )
+            _REG_CACHE["codes"] = codes
+            _REG_CACHE["mtime"] = mt
+        return _REG_CACHE["codes"] or None
+    except Exception:
+        return None
+
+
+def _portal_login_block_reason(emp_code: str, team: str = "") -> str:
+    """'' 이면 포털 로그인 허용. 'team_not_allowed' / 'not_registered' 이면 차단.
+    소속은 관리자 소속 지정(override)이 있으면 그 값이 최우선."""
+    code = str(emp_code or "").strip()
+    try:
+        import main as _m
+        eff = str(_m._load_team_overrides().get(code) or team or "").strip()
+    except Exception:
+        eff = str(team or "").strip()
+    if eff not in access_control.PORTAL_LOGIN_TEAMS:
+        return "team_not_allowed"
+    codes = _registered_emp_codes()
+    if codes is not None and code not in codes:
+        return "not_registered"
+    return ""
+
+
+_PORTAL_LOGIN_BLOCK_MSG = {
+    "team_not_allowed": "소속이 외식식재사업부(외식1·2·3팀, 신규개발파트, 영남지점)가 아니어서 이용할 수 없습니다. 문의: 관리자",
+    "not_registered": "카카오톡 챗봇에 등록된 사번만 이용할 수 있습니다. 챗봇에서 '이름 사번'을 입력해 등록해 주세요.",
+}
 
 
 def _portal_user_base(emp_code: str) -> dict | None:
@@ -1163,7 +1211,9 @@ import re as _re_ad
 
 _AD_PREFIX = "[광고]"
 _AD_PREFIX_RE = _re_ad.compile(r"^\s*(?:[\[\(（【]\s*광\s*고\s*[\]\)）】]\s*)+")
-_OPTOUT_LINE_RE = _re_ad.compile(r"수\s*신\s*거\s*부|/portal/optout|/portal/o/")
+_OPTOUT_LINE_RE = _re_ad.compile(r"수\s*신\s*거\s*부|수\s*신\s*동\s*의\s*해\s*제|/portal/optout|/portal/o/")
+# 수신거부 방식 변경: 링크 방식 → 푸드가이드 앱 내 설정 안내 (고정 문구)
+_OPTOUT_GUIDE = "수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제"
 
 
 def _strip_ad_compliance(message: str) -> str:
@@ -1176,14 +1226,14 @@ def _strip_ad_compliance(message: str) -> str:
 
 
 def _apply_ad_compliance(message: str, customer_code: str) -> str:
-    """정보통신망법 준수: 메시지 앞 [광고] 표시 + 맨 끝 무료수신거부 링크를 '항상' 정규 형식으로 부여한다.
+    """정보통신망법 준수: 메시지 앞 [광고] 표시 + 맨 끝 수신거부 방법(푸드가이드 - 환경설정 - 수신동의 해제)을
+    '항상' 정규 형식으로 부여한다.
 
-    기존에는 '무료수신거부' 글자만 남아 있으면 URL이 지워져도 통과되는 허점이 있었으므로,
-    사용자 입력에 들어있는 [광고]/수신거부 문구는 모두 제거한 뒤 해당 고객의 정확한 수신거부 링크로
-    다시 조립한다. 멱등(idempotent)이라 여러 번 적용해도 결과가 같다."""
+    사용자 입력에 들어있는 [광고]/수신거부 문구는 모두 제거한 뒤 정규 문구로 다시 조립한다.
+    멱등(idempotent)이라 여러 번 적용해도 결과가 같다. (customer_code는 호환을 위해 유지)
+    ※ 과거 발송분의 /portal/o/ 링크 페이지는 계속 유효하다."""
     body = _strip_ad_compliance(message)
-    link = _optout_link(customer_code) if customer_code else f"{_PUBLIC_BASE_URL}/portal/optout"
-    return f"{_AD_PREFIX} {body}\n\n무료수신거부 : {link}"
+    return f"{_AD_PREFIX} {body}\n\n{_OPTOUT_GUIDE}"
 
 
 def _dm_block_reason(customer_code: str, phone: str, scheduled_at: str) -> str:
@@ -2094,13 +2144,25 @@ async def login(request: Request):
     ua = request.headers.get("user-agent", "")[:300]
     user = _portal_user(emp_code)
     if not user:
-        # 실패 이유 판단 - 베타게이트 활성 중이면 베타 미등록으로 표기
+        # 실패 이유 판단 - 포털 로그인 게이트(등록·소속) > 베타게이트 > 화이트리스트 순
+        gate_reason = ""
+        try:
+            if not _is_access_revoked(emp_code):
+                _base = _portal_user_base(emp_code)
+                if _base is not None and not _base.get("is_admin"):
+                    gate_reason = _portal_login_block_reason(emp_code, _base.get("team", ""))
+        except Exception:
+            gate_reason = ""
         in_beta = emp_code in access_control.load_beta_testers()
-        if in_beta and access_control.beta_gate_active():
+        if gate_reason:
+            reason = gate_reason
+        elif in_beta and access_control.beta_gate_active():
             reason = "beta_not_allowed"
         else:
             reason = "not_in_sales_whitelist"
         portal_db.record_login(emp_code, "", "", ip, ua, False, reason)
+        if gate_reason:
+            return _redirect_msg("/portal/login", error=_PORTAL_LOGIN_BLOCK_MSG[gate_reason])
         if reason == "beta_not_allowed":
             return _redirect_msg("/portal/login", error=access_control.beta_denied_message("세일즈 액션 플랫폼"))
         return _redirect_msg("/portal/login", error="외식식재사업부 화이트리스트에 등록된 사번만 이용 가능합니다.")

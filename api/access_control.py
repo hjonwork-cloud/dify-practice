@@ -17,6 +17,14 @@ ADMIN_TEAM = AUTH_DEPT
 # 신규개발파트: 개발/기획 담당자, 외식식재사업부(팀명 그대로): 사업부 관리직
 FULL_SCOPE_TEAMS: set[str] = {"신규개발파트", "외식식재사업부"}
 
+# 포털 로그인 허용 소속: 외식식재사업부(신규개발파트, 외식1·2·3팀, 영남지점, 외식식재사업부).
+# 사용자 관리(/admin/users)에서 '등록' 상태이면서 소속이 이 집합에 속해야만 로그인할 수 있다.
+PORTAL_LOGIN_TEAMS: frozenset[str] = frozenset(
+    {"외식1팀", "외식2팀", "외식3팀", "신규개발파트", "영남지점", "외식식재사업부"}
+)
+# 관리자가 소속으로 지정할 수 있는 '로그인 불가' 소속
+EXCLUDED_TEAMS: tuple[str, ...] = ("영업외부서", "퇴사")
+
 DATA_DIR = Path(os.getenv("CHATBOT_DATA_DIR", os.getenv("DATA_DIR", r"E:\data\chatbot")))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 BETA_TESTERS_FILE = DATA_DIR / "_beta_testers.json"

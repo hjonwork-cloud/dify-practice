@@ -23,12 +23,13 @@
   </article>
 </section>
 
-<section class="panel table-panel" id="orgSection"><div class="panel-head"><div><p class="eyebrow">ORGANIZATION</p><h2>외식식재사업부 조직원</h2></div><div class="org-head-actions"><span class="team-batch-info" hidden></span><button type="button" id="teamBatchSave" class="btn tiny primary" hidden>변경내역 저장</button><select id="orgTeamFilter" class="table-search" style="width:auto;min-width:120px;" aria-label="소속 필터"><option value="">전체 소속</option>{% set _teams = [] %}{% for m in members %}{% if m.team and m.team not in _teams %}{% set _ = _teams.append(m.team) %}{% endif %}{% endfor %}{% for t in _teams|sort %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select><input class="table-search" id="orgSearch" data-target="orgTable" placeholder="이름·사번·팀 검색"><button type="button" id="orgToggle" class="btn tiny" onclick="toggleOrg()">접기 ▲</button></div></div>
+<section class="panel table-panel" id="orgSection"><div class="panel-head"><div><p class="eyebrow">ORGANIZATION</p><h2>외식식재사업부 조직원</h2></div><div class="org-head-actions"><span class="team-batch-info" hidden></span><button type="button" id="teamBatchSave" class="btn tiny primary" hidden>변경내역 저장</button><select id="orgTeamFilter" class="table-search" style="width:auto;min-width:120px;" aria-label="소속 필터"><option value="">전체 소속</option>{% set _teams = [] %}{% for t in team_options %}{% set _ = _teams.append(t) %}{% endfor %}{% for m in members %}{% if m.team and m.team not in _teams %}{% set _ = _teams.append(m.team) %}{% endif %}{% endfor %}{% for t in _teams %}<option value="{{ t }}">{{ t }}</option>{% endfor %}</select><label class="org-toggle"><input type="checkbox" id="orgShowUnreg"> 미등록 보이기</label><input class="table-search" id="orgSearch" placeholder="이름·사번·팀 검색"><button type="button" id="orgToggle" class="btn tiny" onclick="toggleOrg()">접기 ▲</button></div></div>
+<p class="hint-label" style="margin:0 0 .5rem;">포털 로그인 권한: <b>등록</b> 상태이면서 소속이 {{ login_teams|join(' · ') }} 인 경우에만 부여됩니다. (퇴사·영업외부서는 로그인 불가) 기본 목록은 등록 상태만 표시합니다. <span id="orgCount"></span></p>
 <div id="orgBody">
 {% if members %}
 <div class="table-scroll"><table id="orgTable"><thead><tr><th>이름</th><th>사번</th><th>소속</th><th>상태</th><th>처리</th></tr></thead><tbody>
 {% for m in members %}
-<tr data-search="{{ m.name }} {{ m.emp_code }} {{ m.team }}" data-team="{{ m.team }}">
+<tr data-search="{{ m.name }} {{ m.emp_code }} {{ m.team }}" data-team="{{ m.team }}" data-status="{% if m.blacklisted %}blocked{% elif m.registered %}registered{% else %}unregistered{% endif %}">
   <td><b>{{ m.name }}</b>{% if m.emp_code in beta_emps %} <span class="badge-beta">베타</span>{% endif %}</td><td>{{ m.emp_code }}</td>
   <td>
     <select class="team-select" data-emp="{{ m.emp_code }}" data-orig="{{ m.team }}" aria-label="{{ m.name }} 소속">
@@ -36,7 +37,7 @@
       {% for t in team_options %}<option value="{{ t }}" {% if m.team == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
     </select>
   </td>
-  <td>{% if m.blacklisted %}<span class="status closed">차단</span>{% elif m.registered %}<span class="status published">등록</span>{% else %}<span class="status">미등록</span>{% endif %}</td>
+  <td>{% if m.blacklisted %}<span class="status closed">차단</span>{% elif m.registered %}<span class="status published">등록</span>{% if m.team not in login_teams %} <span class="status closed" title="소속이 포털 로그인 허용 소속이 아닙니다">로그인 불가</span>{% endif %}{% else %}<span class="status">미등록</span>{% endif %}</td>
   <td>
     {% if m.blacklisted %}
       <form method="post" action="/admin/users/unblock" class="inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="emp_code" value="{{ m.emp_code }}"><button class="btn tiny" type="submit">차단 해제</button></form>
@@ -60,14 +61,33 @@ function toggleOrg(){
   b.style.display=collapsed?'':'none';
   btn.textContent=collapsed?'접기 ▲':'펼치기 ▼';
 }
-document.getElementById('orgTeamFilter').addEventListener('change',function(){
-  var val=this.value;
-  document.querySelectorAll('#orgTable tbody tr').forEach(function(tr){
-    tr.style.display=(!val||tr.dataset.team===val)?'':'none';
-  });
-});
+// 소속 필터 · 검색 · 미등록 보이기 토글을 하나의 함수로 합성 (서로 덮어쓰지 않도록)
+(function(){
+  var table=document.getElementById('orgTable');
+  if(!table) return;
+  var teamSel=document.getElementById('orgTeamFilter'), search=document.getElementById('orgSearch'),
+      tog=document.getElementById('orgShowUnreg'), cnt=document.getElementById('orgCount');
+  var rows=Array.prototype.slice.call(table.querySelectorAll('tbody tr'));
+  // 소속 저장 후에도 최신 값으로 필터되도록 select 의 저장 기준값(data-orig)을 우선 사용
+  function curTeam(tr){var s=tr.querySelector('.team-select');return s?(s.dataset.orig||''):(tr.dataset.team||'');}
+  function apply(){
+    var team=teamSel.value, q=(search.value||'').trim().toLowerCase(), showUnreg=tog.checked, shown=0;
+    rows.forEach(function(tr){
+      var ok=(showUnreg||tr.dataset.status==='registered')
+        && (!team||curTeam(tr)===team)
+        && (!q||(tr.dataset.search||tr.textContent).toLowerCase().indexOf(q)>=0);
+      tr.style.display=ok?'':'none';
+      if(ok) shown++;
+    });
+    if(cnt) cnt.textContent='· 표시 '+shown+' / 전체 '+rows.length+(showUnreg?'':' (미등록·차단 제외)');
+  }
+  teamSel.addEventListener('change',apply);
+  search.addEventListener('input',apply);
+  tog.addEventListener('change',apply);
+  apply();
+})();
 </script>
-<style>.badge-beta{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:9px;background:#6c47ff;color:#fff;vertical-align:middle;margin-left:4px;letter-spacing:.02em;}</style>
+<style>.org-toggle{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#475569;white-space:nowrap;cursor:pointer;}.badge-beta{display:inline-block;font-size:10px;font-weight:700;padding:1px 6px;border-radius:9px;background:#6c47ff;color:#fff;vertical-align:middle;margin-left:4px;letter-spacing:.02em;}</style>
 </section>
 
 <section class="grid-2">

@@ -623,7 +623,8 @@ async def _users_inner(request: Request) -> HTMLResponse:
         request, "admin_users.html",
         members=members, registered_users=registered_users,
         registered_count=len(registered_users), blacklist_rows=blacklist_rows,
-        admins=admin_db.list_admins(), team_options=main.TEAM_OPTIONS,
+        admins=admin_db.list_admins(), team_options=main.ADMIN_TEAM_OPTIONS,
+        login_teams=sorted(access_control.PORTAL_LOGIN_TEAMS),
         beta_emps=set(access_control.load_beta_testers().keys()),
     )
 
@@ -732,7 +733,7 @@ async def users_set_team(request: Request):
     team = form.get("team", "").strip()
     if not re.fullmatch(r"\d{6,10}", emp):
         return JSONResponse({"ok": False, "error": "올바른 사번이 아닙니다."}, status_code=400)
-    if team not in main.TEAM_OPTIONS:
+    if team not in main.ADMIN_TEAM_OPTIONS:
         return JSONResponse({"ok": False, "error": "허용되지 않은 소속입니다."}, status_code=400)
     with main._users_lock:
         overrides = main._load_team_overrides()

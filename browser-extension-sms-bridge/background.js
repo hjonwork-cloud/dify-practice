@@ -579,10 +579,13 @@ async function callSendSms({ phone, message, callback, msgType, scheduledAt, sen
   return { success: true, status: resp.status, message: bodyText };
 }
 
-/** [광고] 접두어 + 맨 끝 무료수신거부 링크(포털 /portal/o/… 또는 /portal/optout?…) 포함 여부 */
+/** [광고] 접두어 + 맨 끝 수신거부 안내 포함 여부.
+ *  신규: '수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제'
+ *  구형(호환): '무료수신거부 : <포털 /portal/o/… 또는 /portal/optout?… 링크>' */
 function isAdCompliant(text) {
   const s = String(text || "").trim();
   if (!s.startsWith("[광고]")) return false;
+  if (/\n수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제$/.test(s)) return true;
   return /\n무료수신거부 : https?:\/\/\S+\/portal\/(?:o\/\S+|optout\S*)$/.test(s);
 }
 
@@ -613,9 +616,9 @@ chrome.runtime.onMessageExternal.addListener((message, sender, sendResponse) => 
     const { phone, msg, callback, msgType, scheduledAt } = message;
     const messageText = message.message || msg; // 호출측 호환을 위해 msg/message 둘 다 허용
     // 정보통신망법 준수 이중 안전장치: 포털 서버(/portal/dm-prepare)가 확정한 정규 문구
-    // ([광고]로 시작 + 맨 끝 '무료수신거부 : <수신거부 링크>')가 아니면 발송하지 않는다.
+    // ([광고]로 시작 + 맨 끝 '수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제')가 아니면 발송하지 않는다.
     if (!isAdCompliant(messageText)) {
-      sendResponse({ ok: false, error: "[광고] 표시 또는 무료수신거부 링크가 누락되어 발송할 수 없습니다. 포털 화면을 새로고침 후 다시 시도해 주세요." });
+      sendResponse({ ok: false, error: "[광고] 표시 또는 수신거부 방법 안내가 누락되어 발송할 수 없습니다. 포털 화면을 새로고침 후 다시 시도해 주세요." });
       return false;
     }
     callSendSms({

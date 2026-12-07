@@ -778,13 +778,14 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
 
   // ─── [광고]/수신거부 컴플라이언스 (서버 _strip_ad_compliance/_apply_ad_compliance와 동일 규칙) ───
   const DM_AD_PREFIX = '[광고]';
+  const DM_OPTOUT_GUIDE = '수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제';
   function _dmStripCompliance(msg) {
     let s = String(msg || '').replace(/\r\n?/g, '\n');
     s = s.replace(/^\s*(?:[\[\(（【]\s*광\s*고\s*[\]\)）】]\s*)+/, '');
-    return s.split('\n').filter(l => !/수\s*신\s*거\s*부|\/portal\/optout|\/portal\/o\//.test(l)).join('\n').trim();
+    return s.split('\n').filter(l => !/수\s*신\s*거\s*부|수\s*신\s*동\s*의\s*해\s*제|\/portal\/optout|\/portal\/o\//.test(l)).join('\n').trim();
   }
   function _dmComposeCompliant(body, link) {
-    return `${DM_AD_PREFIX} ${_dmStripCompliance(body)}\n\n무료수신거부 : ${link || ''}`;
+    return `${DM_AD_PREFIX} ${_dmStripCompliance(body)}\n\n${DM_OPTOUT_GUIDE}`;
   }
   /** 전화번호 가운데 자리 마스킹: 010-1234-5678 → 010-****-5678 */
   function _maskPhone(p) {
@@ -800,7 +801,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     return `<div class="dm-locked-wrap">
       <div class="dm-locked dm-locked-top" title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 ${DM_AD_PREFIX}<span class="dm-lock-tag">필수 · 수정불가</span></div>
       <textarea class="${cls}" id="${id}" rows="${rows || 10}">${_escHtml(body)}</textarea>
-      <div class="dm-locked dm-locked-bottom" data-optout-footer title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 무료수신거부 : ${_escHtml(link || '(발송 시 자동 삽입)')}<span class="dm-lock-tag">필수 · 수정불가</span></div>
+      <div class="dm-locked dm-locked-bottom" data-optout-footer title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 ${_escHtml(DM_OPTOUT_GUIDE)}<span class="dm-lock-tag">필수 · 수정불가</span></div>
     </div>`;
   }
   // 본문 입력란에 [광고]/수신거부 문구를 직접 붙여넣으면 중복되지 않도록 즉시 제거
@@ -875,7 +876,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     const msgEl = document.getElementById('dmModalMessage');
     if (msgEl) msgEl.value = _dmStripCompliance(opts.message || '');
     const footEl = document.getElementById('dmModalOptoutFooterText');
-    if (footEl) footEl.textContent = `무료수신거부 : ${opts.optoutLink || '(발송 시 자동 삽입)'}`;
+    if (footEl) footEl.textContent = DM_OPTOUT_GUIDE;
     _dmModalUpdateLen();
     const recvEl = document.getElementById('dmModalReceiver');
     if (recvEl) {
@@ -916,7 +917,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     if (!_dmModalCtx) return;
     const bodyText = _dmStripCompliance(document.getElementById('dmModalMessage')?.value || '');
     if (!bodyText) { alert('문자 내용을 입력하세요.'); return; }
-    // [광고] + 본문 + 무료수신거부 링크 (최종 문구는 발송 직전 서버가 한 번 더 확정)
+    // [광고] + 본문 + 수신거부 방법 안내 (최종 문구는 발송 직전 서버가 한 번 더 확정)
     const message  = _dmComposeCompliant(bodyText, _dmModalCtx.optoutLink || '');
     const receiver = String(_dmModalCtx.custPhone || '').trim();  // 수신번호 변경 불가: 입력란이 아닌 동의 테이블 번호 사용
     const callback = (document.getElementById('dmModalCallback')?.value || '').trim();
@@ -1666,7 +1667,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
       <div class="dm-locked-wrap">
         <div class="dm-locked dm-locked-top" title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 [광고]<span class="dm-lock-tag">필수 · 수정불가</span></div>
         <textarea id="dmModalMessage" rows="12"></textarea>
-        <div class="dm-locked dm-locked-bottom" title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 <span id="dmModalOptoutFooterText">무료수신거부 :</span><span class="dm-lock-tag">필수 · 수정불가</span></div>
+        <div class="dm-locked dm-locked-bottom" title="정보통신망법에 따라 필수 표시 — 수정·삭제 불가">🔒 <span id="dmModalOptoutFooterText">수신거부 방법 : 푸드가이드 - 환경설정 - 수신동의 해제</span><span class="dm-lock-tag">필수 · 수정불가</span></div>
       </div>
       <div class="dm-modal-msg-meta">
         <span><span id="dmModalMsgLen">0</span>자 · <span id="dmModalMsgType">단문(SMS)</span> <span style="color:#9ca3af;">([광고]·수신거부 포함)</span></span>
@@ -1675,7 +1676,7 @@ const PORTAL_DM_DISABLED_MESSAGE = {{ (dm_send_disabled_message or '') | tojson 
     </div>
 
     <p class="dm-modal-note">
-      ※ 발송 직전 서버가 수신거부·발송가능시간을 확인하고 [광고] 표시와 고객별 수신거부 링크를 자동으로 확정합니다.
+      ※ 발송 직전 서버가 수신거부·발송가능시간을 확인하고 [광고] 표시와 수신거부 방법 안내문구를 자동으로 확정합니다.
       SMS 발송 브릿지(확장 프로그램)가 설치된 PC에서는 본인 Direct 로그인 세션으로 발송됩니다.
     </p>
 
